@@ -61,14 +61,14 @@ async function startWhatsApp(){
  if(wa.starting||wa.socket)return;wa.starting=true;wa.state="connecting";wa.error=null;
  try{
   const baileys=await import("baileys"),makeSocket=baileys.default||baileys.makeWASocket;
-  if(process.env.RESET_WA_AUTH_ONCE==="1"&&!fs.existsSync(path.join(DATA_DIR,".wa-auth-reset-v2"))){
+  if(process.env.RESET_WA_AUTH_ONCE==="1"&&!fs.existsSync(path.join(DATA_DIR,".wa-auth-reset-v3"))){
    if(fs.existsSync(AUTH_DIR)){
     const backup=path.join(DATA_DIR,"whatsapp-auth-backup-"+Date.now());
     fs.cpSync(AUTH_DIR,backup,{recursive:true});
     console.log("Eski WhatsApp eşleştirme dosyaları yedeklendi:",backup);
    }
    fs.rmSync(AUTH_DIR,{recursive:true,force:true});
-   fs.writeFileSync(path.join(DATA_DIR,".wa-auth-reset-v2"),new Date().toISOString(),{mode:0o600});
+   fs.writeFileSync(path.join(DATA_DIR,".wa-auth-reset-v3"),new Date().toISOString(),{mode:0o600});
    console.log("Yalnızca panel eşleştirme oturumu yenilendi; WhatsApp sohbetleri, link arşivi ve grup seçimleri korunuyor.");
   }
   const {state,saveCreds}=await baileys.useMultiFileAuthState(AUTH_DIR);wa.saveCreds=saveCreds;
