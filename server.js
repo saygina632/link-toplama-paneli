@@ -21,6 +21,7 @@ function auth(req,res){if(valid(req))return false;send(res,401,{error:"Oturum ge
 function inviteLinks(text){const found=String(text||"").match(/https?:\/\/(?:chat\.whatsapp\.com|whatsapp\.com)\/[^\s<>()"'\]]+/gi)||[];return [...new Set(found.map(x=>x.replace(/[.,!?;]+$/,""))) ]}
 function messageText(m){const c=m.message||{};return c.conversation||c.extendedTextMessage?.text||c.imageMessage?.caption||c.videoMessage?.caption||c.documentMessage?.caption||""}
 let groupRefreshRunning=false,groupRefreshTimer=null;
+function usableGroupName(value){const name=String(value||"").trim();const key=name.toLocaleLowerCase("tr-TR").replace(/[.!?…]+$/g,"").replace(/\s+/g," ");return name&&!["isimsiz grup","unnamed group","unknown group","grup adı alınamadı","grup bulunamadı","unknown","group","grup"].includes(key)?name:""}
 async function refreshGroupList(sock){
  if(groupRefreshRunning)return;
  groupRefreshRunning=true;
@@ -29,22 +30,22 @@ async function refreshGroupList(sock){
   const previous=new Map(wa.groups.map(g=>[g.id,g]));
   const rows=entries.map(([id,g])=>{
    const old=previous.get(id);
-   const name=String(g.subject||g.name||"").trim()||old?.name||"";
+   const name=usableGroupName(g.subject||g.name)||usableGroupName(old?.name);
    return {id,name,participants:g.participants?.length||old?.participants||0};
   });
   // Eksik adları WhatsApp grup metadata servisinden küçük partilerle tamamla.
   for(let i=0;i<rows.length;i+=2){
    await Promise.all(rows.slice(i,i+2).map(async row=>{
-    if(row.name)return;
+    if(usableGroupName(row.name))return;
     try{
      const meta=await sock.groupMetadata(row.id);
-     row.name=String(meta?.subject||meta?.name||"").trim();
+     row.name=usableGroupName(meta?.subject||meta?.name)||usableGroupName(row.name);
      if(meta?.participants?.length)row.participants=meta.participants.length;
     }catch(e){console.warn("Group metadata unavailable",row.id,e?.message||String(e))}
    }));
   }
   wa.groups=rows.map(g=>({...g,name:g.name||"Grup adı alınamadı"})).sort((a,b)=>a.name.localeCompare(b.name,"tr"));
-  const missing=rows.filter(g=>!g.name).length;
+  const missing=rows.filter(g=>!usableGroupName(g.name)).length;
   console.log("Group list refreshed:",rows.length,"groups;",rows.length-missing,"named;",missing,"unnamed");
  }finally{groupRefreshRunning=false}
 }
@@ -53,7 +54,7 @@ function scheduleGroupRefresh(sock,delay){
  groupRefreshTimer=setTimeout(async()=>{
   if(wa.socket!==sock||wa.state!=="connected")return;
   try{await refreshGroupList(sock)}catch(e){console.warn("Group list refresh failed",e?.message||String(e))}
-  const missing=wa.groups.some(g=>g.name==="Grup adı alınamadı");
+  const missing=wa.groups.some(g=>!usableGroupName(g.name));
   scheduleGroupRefresh(sock,missing?30000:10*60*1000);
  },delay);
 }
