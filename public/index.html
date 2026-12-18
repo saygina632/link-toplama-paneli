@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Link Toplama Paneli</title>
+<style>body{font-family:system-ui;max-width:640px;margin:2rem auto;padding:0 1rem}input{padding:.5rem;width:100%;box-sizing:border-box;margin:.25rem 0}button{padding:.5rem 1rem}.warn{background:#fff3cd;padding:.75rem;border-radius:6px}li{margin:.4rem 0}</style></head>
+<body><h1>Link Toplama Paneli</h1>
+<p class="warn" id="status">Durum yükleniyor…</p>
+<form id="f"><input id="u" type="url" placeholder="https://..." required><input id="n" placeholder="Not (isteğe bağlı)"><button>Ekle</button></form>
+<ul id="list"></ul>
+<script>
+async function load(){
+  const s=await (await fetch('/api/status')).json();
+  document.getElementById('status').textContent = s.whatsappConnected
+    ? 'WhatsApp bağlı.' : 'WhatsApp bağlantısı kurulmadı: otomatik toplama kapalı. Linkleri elle ekleyin.';
+  const l=await (await fetch('/api/links')).json();
+  document.getElementById('list').innerHTML='';
+  l.forEach(i=>{const li=document.createElement('li');const a=document.createElement('a');a.href=i.url;a.textContent=i.url;a.target='_blank';a.rel='noopener';li.append(a,' '+i.note);document.getElementById('list').append(li)});
+}
+document.getElementById('f').onsubmit=async e=>{e.preventDefault();
+  const r=await fetch('/api/links',{method:'POST',body:JSON.stringify({url:u.value,note:n.value})});
+  if(r.ok){u.value='';n.value='';load()}else alert('Geçersiz URL')};
+load();
+</script></body></html>
