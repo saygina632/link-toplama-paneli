@@ -172,6 +172,14 @@ async function useSqliteAuthState({ baileys, DATA_DIR, AUTH_DIR, AUTH_DB }) {
   if (!BufferJSON) throw new Error("Baileys BufferJSON export is unavailable.");
   fs.mkdirSync(DATA_DIR, { recursive: true });
 
+  if (fs.existsSync(AUTH_DB)) {
+    try { verifyDatabase(AUTH_DB); }
+    catch (error) {
+      if (fs.existsSync(AUTH_DIR)) throw error;
+      fs.rmSync(AUTH_DB, { force: true });
+      await restoreArchiveIfNeeded(DATA_DIR, AUTH_DIR);
+    }
+  }
   if (!fs.existsSync(AUTH_DB) && !fs.existsSync(AUTH_DIR)) {
     await restoreArchiveIfNeeded(DATA_DIR, AUTH_DIR);
   }
@@ -188,8 +196,10 @@ async function useSqliteAuthState({ baileys, DATA_DIR, AUTH_DIR, AUTH_DB }) {
       console.log("WhatsApp auth migration verified:", JSON.stringify({ archiveKey: backup.key, archiveBytes: backup.archiveBytes, archivedFiles: backup.verified.files, migratedFiles: migrated.files, sqliteFiles: check.count, integrity: check.integrity }));
     } catch (error) {
       if (!fs.existsSync(AUTH_DIR) && fs.existsSync(backup.local)) {
-        try { await tar.x({ file: backup.local, cwd: DATA_DIR, gzip: true, strict: true }); }
-        catch (restoreError) { console.error("Local archive restore failed:", restoreError.message); }
+        try {
+          fs.rmSync(AUTH_DB, { force: true });
+          await tar.x({ file: backup.local, cwd: DATA_DIR, gzip: true, strict: true });
+        } catch (restoreError) { console.error("Local archive restore failed:", restoreError.message); }
       }
       throw error;
     } finally {
