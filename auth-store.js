@@ -9,7 +9,7 @@ const { Upload } = require("@aws-sdk/lib-storage");
 const { pipeline } = require("stream/promises");
 
 const ARCHIVE_KEY = "backups/whatsapp-auth-initial.tar.gz";
-const fixFileName = file => file.replace(/\\//g, "__").replace(/:/g, "-");
+const fixFileName = file => file.replace(/\//g, "__").replace(/:/g, "-");
 
 function walkFiles(root) {
   const out = [];
