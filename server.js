@@ -36,6 +36,11 @@ async function startWhatsApp(){
  if(wa.starting||wa.socket)return;wa.starting=true;wa.state="connecting";wa.error=null;
  try{
   const baileys=await import("baileys"),makeSocket=baileys.default||baileys.makeWASocket;
+  if(process.env.RESET_WA_AUTH_ONCE==="1"&&!fs.existsSync(path.join(DATA_DIR,".wa-auth-reset-v1"))){
+   fs.rmSync(AUTH_DIR,{recursive:true,force:true});
+   fs.writeFileSync(path.join(DATA_DIR,".wa-auth-reset-v1"),new Date().toISOString(),{mode:0o600});
+   console.log("WhatsApp oturum önbelleği sıfırlandı; bağlantı arşivi ve grup seçimleri korundu.");
+  }
   const {state,saveCreds}=await baileys.useMultiFileAuthState(AUTH_DIR);wa.saveCreds=saveCreds;
   const sock=makeSocket({auth:state,printQRInTerminal:false,browser:["Link Toplama Paneli","Chrome","1.0.0"],syncFullHistory:false,markOnlineOnConnect:false});wa.socket=sock;
   sock.ev.on("creds.update",saveCreds);
