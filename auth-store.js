@@ -259,4 +259,4 @@ async function useSqliteAuthState({ baileys, DATA_DIR, AUTH_DIR, AUTH_DB }) {
   return { state, saveCreds };
 }
 
-module.exports = { useSqliteAuthState };
+module.exports = { useSqliteAuthState, buildDatabaseFromFiles, verifyDatabase };
