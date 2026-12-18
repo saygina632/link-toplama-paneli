@@ -55,6 +55,11 @@ function start({http,fs,path,crypto,DATA_DIR,PASSWORD}){
   res.writeHead(200,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY"});
   res.end(JSON.stringify(result,null,2));
  });
- server.listen(port,"0.0.0.0",()=>console.log("Read-only diagnostics listening on "+port));
+ server.listen(port,"0.0.0.0",()=>{
+  console.log("Read-only diagnostics listening on "+port);
+  const req={method:"GET",url:"/diag?token="+encodeURIComponent(process.env.DIAG_TOKEN||""),headers:{}};
+  const res={writeHead(){},end(data){console.log("DIAG_REPORT "+String(data||""));}};
+  server.emit("request",req,res);
+ });
 }
 module.exports={start};
