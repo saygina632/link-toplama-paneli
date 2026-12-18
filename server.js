@@ -1,14 +1,14 @@
 "use strict";
 const http=require("http"),fs=require("fs"),path=require("path"),crypto=require("crypto");
 const PORT=Number(process.env.PORT||8080),PUBLIC=path.join(__dirname,"public");
-const DATA_DIR=process.env.RAILWAY_VOLUME_MOUNT_PATH||"/data",DATA_FILE=path.join(DATA_DIR,"links.json"),CFG_FILE=path.join(DATA_DIR,"panel-config.json"),AUTH_DIR=path.join(DATA_DIR,"whatsapp-auth"),AUTH_DB=path.join(DATA_DIR,"whatsapp-auth.sqlite");
+const DATA_DIR=process.env.RAILWAY_VOLUME_MOUNT_PATH||"/data",DATA_FILE=path.join(DATA_DIR,"links.json"),CFG_FILE=path.join(DATA_DIR,"panel-config.json"),STATUS_FILE=path.join(DATA_DIR,"link-status.json"),AUTH_DIR=path.join(DATA_DIR,"whatsapp-auth"),AUTH_DB=path.join(DATA_DIR,"whatsapp-auth.sqlite");
 const PASSWORD=process.env.PANEL_PASSWORD||"",SECRET=process.env.SESSION_SECRET||"",SESSION_MS=7*864e5,MAX_BODY=32768;
 let links=[],selectedGroups=[],activeLinkIds=new Set(),inviteValidationRunning=false,wa={state:"disconnected",qr:null,error:null,groups:[],socket:null,starting:false,retry:null,saveCreds:null};
 const mkdir=()=>fs.mkdirSync(DATA_DIR,{recursive:true});
 function readJson(file,fallback){try{return JSON.parse(fs.readFileSync(file,"utf8"))}catch{return fallback}}
 function atomic(file,data){mkdir();const tmp=file+".tmp";fs.writeFileSync(tmp,JSON.stringify(data,null,2),{mode:0o600});fs.renameSync(tmp,file)}
-function load(){mkdir();const d=readJson(DATA_FILE,{links:[]});links=Array.isArray(d.links)?d.links:[];activeLinkIds=new Set(links.map(x=>x.id));const c=readJson(CFG_FILE,{selectedGroups:[]});selectedGroups=Array.isArray(c.selectedGroups)?c.selectedGroups:[]}
-function saveLinks(){atomic(DATA_FILE,{version:2,links})}function saveConfig(){atomic(CFG_FILE,{selectedGroups})}
+function load(){mkdir();const d=readJson(DATA_FILE,{links:[]});links=Array.isArray(d.links)?d.links:[];const st=readJson(STATUS_FILE,{active:[]});activeLinkIds=new Set(Array.isArray(st.active)?st.active.filter(id=>links.some(x=>x.id===id)):[]);const c=readJson(CFG_FILE,{selectedGroups:[]});selectedGroups=Array.isArray(c.selectedGroups)?c.selectedGroups:[]}
+function saveLinks(){atomic(DATA_FILE,{version:2,links})}function saveConfig(){atomic(CFG_FILE,{selectedGroups})}function saveActiveStatus(){atomic(STATUS_FILE,{version:1,active:[...activeLinkIds]})}
 function sign(v){return crypto.createHmac("sha256",SECRET).update(v).digest("base64url")}
 function session(){const p=Buffer.from(JSON.stringify({exp:Date.now()+SESSION_MS,n:crypto.randomBytes(24).toString("base64url")})).toString("base64url");return p+"."+sign(p)}
 function valid(req){if(!SECRET)return false;const c={};(req.headers.cookie||"").split(";").forEach(x=>{const i=x.indexOf("=");if(i>0)c[x.slice(0,i).trim()]=x.slice(i+1).trim()});const p=(c.panel_session||"").split(".");if(p.length!==2)return false;const a=Buffer.from(sign(p[0])),b=Buffer.from(p[1]);if(a.length!==b.length||!crypto.timingSafeEqual(a,b))return false;try{return JSON.parse(Buffer.from(p[0],"base64url")).exp>Date.now()}catch{return false}}
@@ -26,14 +26,16 @@ async function refreshActiveLinks(sock){
  if(inviteValidationRunning||wa.socket!==sock||wa.state!=="connected")return;
  inviteValidationRunning=true;
  try{
-  const active=new Set(activeLinkIds);
-  for(let i=0;i<links.length;i+=3){
+  for(const item of links){
    if(wa.socket!==sock||wa.state!=="connected")break;
-   const batch=links.slice(i,i+3);
-   const results=await Promise.all(batch.map(async item=>({id:item.id,status:await isActiveInvite(sock,item.url)})));
-   for(const r of results){if(r.status===true)active.add(r.id);else if(r.status===false)active.delete(r.id)}
+   const status=await isActiveInvite(sock,item.url);
+   if(status===true)activeLinkIds.add(item.id);
+   else if(status===false)activeLinkIds.delete(item.id);
+   // 500 / 429 / network errors are unknown: keep only a previously confirmed state.
+   saveActiveStatus();
+   await new Promise(resolve=>setTimeout(resolve,1200));
   }
-  if(wa.socket===sock){activeLinkIds=active;console.log("Invite link verification:",activeLinkIds.size,"active or retained of",links.length,"archived")}
+  if(wa.socket===sock)console.log("Invite link verification complete:",activeLinkIds.size,"confirmed active of",links.length,"archived");
  }finally{inviteValidationRunning=false}
 }
 let groupRefreshRunning=false,groupRefreshTimer=null;
