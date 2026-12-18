@@ -1,22 +1,30 @@
 <!doctype html>
-<html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Link Toplama Paneli</title>
-<style>body{font-family:system-ui;max-width:640px;margin:2rem auto;padding:0 1rem}input{padding:.5rem;width:100%;box-sizing:border-box;margin:.25rem 0}button{padding:.5rem 1rem}.warn{background:#fff3cd;padding:.75rem;border-radius:6px}li{margin:.4rem 0}</style></head>
-<body><h1>Link Toplama Paneli</h1>
-<p class="warn" id="status">Durum yükleniyor…</p>
-<form id="f"><input id="u" type="url" placeholder="https://..." required><input id="n" placeholder="Not (isteğe bağlı)"><button>Ekle</button></form>
-<ul id="list"></ul>
+<html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0b1220"><title>Link Toplama Paneli</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1220;--panel:#121d30;--line:#26364e;--muted:#9aabc2;--accent:#4da3ff;--good:#37c98b}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at top,#172b48 0,#0b1220 55%);font:15px system-ui,-apple-system,Segoe UI,sans-serif;color:#eef4ff;min-height:100vh}
+.wrap{max-width:900px;margin:auto;padding:28px 16px 60px}.top{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:22px}.brand{display:flex;align-items:center;gap:12px}.mark{width:42px;height:42px;border-radius:13px;background:linear-gradient(135deg,#2e8fff,#6b7cff);display:grid;place-items:center;font-size:21px;font-weight:800}.brand h1{font-size:20px;margin:0}.brand p{color:var(--muted);margin:3px 0 0;font-size:12px}.pill{border:1px solid var(--line);border-radius:30px;padding:7px 11px;color:var(--muted);font-size:12px}
+.card{background:rgba(18,29,48,.94);border:1px solid var(--line);border-radius:18px;padding:20px;margin-bottom:16px;box-shadow:0 15px 45px #0003}.login{max-width:420px;margin:10vh auto}.login h2,.card h2{margin:0 0 8px;font-size:19px}.muted{color:var(--muted)}.small{font-size:12px}
+label{display:block;color:#c6d4e8;font-size:13px;margin:14px 0 6px}input{width:100%;background:#0c1627;border:1px solid #30435f;border-radius:11px;padding:13px;color:white;font:inherit;outline:none}input:focus{border-color:var(--accent);box-shadow:0 0 0 3px #4da3ff20}
+button{border:0;border-radius:11px;padding:12px 16px;background:linear-gradient(135deg,#328cff,#5575ef);color:white;font-weight:700;font-size:14px;cursor:pointer}button:disabled{opacity:.5;cursor:wait}.secondary{background:#22324a;border:1px solid #344965}.danger{background:#492b39;border:1px solid #714052;padding:8px 11px}.full{width:100%;margin-top:16px}.status{display:flex;align-items:center;gap:10px}.dot{width:9px;height:9px;border-radius:50%;background:#e0aa42}.dot.ok{background:var(--good)}.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.stats{font-size:26px;font-weight:750;margin-top:5px}.formgrid{display:grid;grid-template-columns:2fr 1fr auto;gap:10px;align-items:end}.formgrid label{margin-top:0}.toolbar{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:22px 0 12px}.toolbar h2{margin:0;font-size:17px}.item{display:flex;justify-content:space-between;gap:14px;align-items:center;padding:14px 0;border-top:1px solid var(--line)}.item a{color:#7dbaff;text-decoration:none;overflow-wrap:anywhere}.item a:hover{text-decoration:underline}.item small{display:block;color:var(--muted);margin-top:5px}.empty{padding:28px;text-align:center;color:var(--muted)}.hidden{display:none!important}.notice{padding:11px 13px;border-radius:10px;background:#192b42;color:#c5d9f5;margin-top:14px}.err{color:#ff9d9d}.oktxt{color:#83e5b7}
+@media(max-width:640px){.wrap{padding:18px 12px 40px}.card{padding:16px}.top{align-items:flex-start}.formgrid{grid-template-columns:1fr}.formgrid button{width:100%}.grid{grid-template-columns:1fr 1fr}.brand h1{font-size:17px}.item{align-items:flex-start}.pill{font-size:11px}}
+</style></head><body><main class="wrap">
+<section id="login" class="card login"><div class="brand"><div class="mark">↗</div><div><h1>Link Toplama Paneli</h1><p>Güvenli yönetim alanı</p></div></div><h2 style="margin-top:28px">Panele giriş</h2><p class="muted small">Devam etmek için panel şifreni gir.</p><form id="loginForm"><label for="password">Panel şifresi</label><input id="password" type="password" autocomplete="current-password" required><button class="full" id="loginBtn">Giriş yap</button><p id="loginMsg" class="small"></p></form></section>
+<section id="app" class="hidden">
+<header class="top"><div class="brand"><div class="mark">↗</div><div><h1>Link Toplama Paneli</h1><p>Bağlantı arşivi ve kaynak yönetimi</p></div></div><button id="logout" class="secondary">Çıkış</button></header>
+<div class="grid"><div class="card"><div class="muted small">KAYITLI BAĞLANTI</div><div class="stats" id="count">0</div></div><div class="card"><div class="muted small">WHATSAPP DURUMU</div><div class="status" style="margin-top:12px"><span class="dot"></span><strong>Bağlı değil</strong></div></div></div>
+<div class="card"><div class="status"><span class="dot"></span><strong>Otomatik toplama henüz etkin değil</strong></div><p class="muted small" style="margin-bottom:0">Bu sürüm güvenli manuel kayıt modunda. WhatsApp bağlantısı tamamlanmadan otomatik toplama varmış gibi gösterilmez. Panel hiçbir gruba mesaj göndermez.</p></div>
+<div class="card"><h2>Yeni bağlantı ekle</h2><form id="addForm" class="formgrid"><div><label for="url">WhatsApp davet bağlantısı veya URL</label><input id="url" type="url" placeholder="https://chat.whatsapp.com/..." required></div><div><label for="note">Kaynak / not</label><input id="note" placeholder="Grup adı (isteğe bağlı)"></div><button id="addBtn">Kaydet</button></form><p id="addMsg" class="small"></p></div>
+<div class="toolbar"><h2>Kaydedilen bağlantılar</h2><span class="pill" id="total">0 kayıt</span></div><div class="card" id="list"><div class="empty">Kayıtlar yükleniyor…</div></div>
+</section></main>
 <script>
-async function load(){
-  const s=await (await fetch('/api/status')).json();
-  document.getElementById('status').textContent = s.whatsappConnected
-    ? 'WhatsApp bağlı.' : 'WhatsApp bağlantısı kurulmadı: otomatik toplama kapalı. Linkleri elle ekleyin.';
-  const l=await (await fetch('/api/links')).json();
-  document.getElementById('list').innerHTML='';
-  l.forEach(i=>{const li=document.createElement('li');const a=document.createElement('a');a.href=i.url;a.textContent=i.url;a.target='_blank';a.rel='noopener';li.append(a,' '+i.note);document.getElementById('list').append(li)});
-}
-document.getElementById('f').onsubmit=async e=>{e.preventDefault();
-  const r=await fetch('/api/links',{method:'POST',body:JSON.stringify({url:u.value,note:n.value})});
-  if(r.ok){u.value='';n.value='';load()}else alert('Geçersiz URL')};
-load();
+const $=id=>document.getElementById(id);
+async function api(path,opts={}){const r=await fetch(path,{credentials:"same-origin",...opts,headers:{"Content-Type":"application/json",...(opts.headers||{})}});let d={};try{d=await r.json()}catch{}if(!r.ok){const e=new Error(d.error||"İşlem başarısız");e.status=r.status;throw e}return d}
+function showApp(on){$("login").classList.toggle("hidden",on);$("app").classList.toggle("hidden",!on)}
+async function refresh(){const [items,s]=await Promise.all([api("/api/links"),api("/api/status")]);$("count").textContent=items.length;$("total").textContent=items.length+" kayıt";$("list").innerHTML="";if(!items.length){$("list").innerHTML='<div class="empty">Henüz bağlantı yok. İlk bağlantını yukarıdan ekleyebilirsin.</div>';return}
+for(const x of items){const row=document.createElement("div");row.className="item";const info=document.createElement("div");info.style.minWidth="0";const a=document.createElement("a");a.href=x.url;a.target="_blank";a.rel="noopener noreferrer";a.textContent=x.url;const small=document.createElement("small");small.textContent=(x.note||"Not eklenmedi")+" · "+new Date(x.addedAt).toLocaleString("tr-TR");info.append(a,small);const del=document.createElement("button");del.className="danger";del.textContent="Sil";del.onclick=async()=>{if(!confirm("Bu bağlantı silinsin mi?"))return;try{await api("/api/links/"+x.id,{method:"DELETE"});await refresh()}catch(e){alert(e.message)}};row.append(info,del);$("list").append(row)}}
+$("loginForm").onsubmit=async e=>{e.preventDefault();$("loginBtn").disabled=true;$("loginMsg").textContent="Kontrol ediliyor…";try{await api("/api/login",{method:"POST",body:JSON.stringify({password:$("password").value})});$("password").value="";showApp(true);await refresh()}catch(e){$("loginMsg").textContent=e.message;$("loginMsg").className="small err"}finally{$("loginBtn").disabled=false}};
+$("addForm").onsubmit=async e=>{e.preventDefault();$("addBtn").disabled=true;$("addMsg").textContent="Kaydediliyor…";try{const d=await api("/api/links",{method:"POST",body:JSON.stringify({url:$("url").value,note:$("note").value})});$("url").value="";$("note").value="";$("addMsg").textContent=d.duplicate?"Bu bağlantı zaten kayıtlı.":"Bağlantı kaydedildi.";$("addMsg").className="small oktxt";await refresh()}catch(e){$("addMsg").textContent=e.message;$("addMsg").className="small err"}finally{$("addBtn").disabled=false}};
+$("logout").onclick=async()=>{try{await api("/api/logout",{method:"POST"})}finally{showApp(false)}};
+(async()=>{try{await refresh();showApp(true)}catch(e){showApp(false)}})();
 </script></body></html>
