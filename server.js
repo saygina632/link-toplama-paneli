@@ -7,7 +7,7 @@ let links=[],selectedGroups=[],activeLinkIds=new Set(),inviteValidationRunning=f
 const mkdir=()=>fs.mkdirSync(DATA_DIR,{recursive:true});
 function readJson(file,fallback){try{return JSON.parse(fs.readFileSync(file,"utf8"))}catch{return fallback}}
 function atomic(file,data){mkdir();const tmp=file+".tmp";fs.writeFileSync(tmp,JSON.stringify(data,null,2),{mode:0o600});fs.renameSync(tmp,file)}
-function load(){mkdir();const d=readJson(DATA_FILE,{links:[]});links=Array.isArray(d.links)?d.links:[];const c=readJson(CFG_FILE,{selectedGroups:[]});selectedGroups=Array.isArray(c.selectedGroups)?c.selectedGroups:[]}
+function load(){mkdir();const d=readJson(DATA_FILE,{links:[]});links=Array.isArray(d.links)?d.links:[];activeLinkIds=new Set(links.map(x=>x.id));const c=readJson(CFG_FILE,{selectedGroups:[]});selectedGroups=Array.isArray(c.selectedGroups)?c.selectedGroups:[]}
 function saveLinks(){atomic(DATA_FILE,{version:2,links})}function saveConfig(){atomic(CFG_FILE,{selectedGroups})}
 function sign(v){return crypto.createHmac("sha256",SECRET).update(v).digest("base64url")}
 function session(){const p=Buffer.from(JSON.stringify({exp:Date.now()+SESSION_MS,n:crypto.randomBytes(24).toString("base64url")})).toString("base64url");return p+"."+sign(p)}
