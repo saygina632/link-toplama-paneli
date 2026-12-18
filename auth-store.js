@@ -5,7 +5,7 @@ const os = require("os");
 const tar = require("tar");
 const Database = require("better-sqlite3");
 const { S3Client, PutObjectCommand, HeadObjectCommand, GetObjectCommand } = require("@aws-sdk/client-s3");
-const { Upload } = require("@aws-sdk/lib-storage");
+const { CreateMultipartUploadCommand, UploadPartCommand, CompleteMultipartUploadCommand, AbortMultipartUploadCommand } = require("@aws-sdk/client-s3");
 const { pipeline } = require("stream/promises");
 
 const ARCHIVE_KEY = "backups/whatsapp-auth-initial.tar.gz";
@@ -122,20 +122,37 @@ async function createOrVerifyArchive(dataDir) {
   const uploadSource = path.join(os.tmpdir(), "wa-auth-archive-upload-" + process.pid + ".tar.gz");
   try {
     await tar.c({ cwd: dataDir, gzip: true, portable: true, file: uploadSource }, names);
-    const upload = new Upload({
-      client,
-      params: {
-        Bucket: bucket,
-        Key: ARCHIVE_KEY,
-        Body: fs.createReadStream(uploadSource),
-        ContentType: "application/gzip",
-        Metadata: { authfiles: String(expected.files), authbytes: String(expected.bytes), version: "1" }
-      },
-      queueSize: 2,
-      partSize: 5 * 1024 * 1024,
-      leavePartsOnError: false
-    });
-    await upload.done();
+    // Stream the archive as explicit S3 multipart parts. This avoids the
+    // lib-storage stream chunk conversion failure seen on the Railway runtime.
+    const created = await client.send(new CreateMultipartUploadCommand({
+      Bucket: bucket, Key: ARCHIVE_KEY, ContentType: "application/gzip",
+      Metadata: { authfiles: String(expected.files), authbytes: String(expected.bytes), version: "1" }
+    }));
+    const uploadId = created.UploadId;
+    if (!uploadId) throw new Error("S3 did not return a multipart upload id.");
+    const parts = [];
+    try {
+      const input = fs.createReadStream(uploadSource, { highWaterMark: 5 * 1024 * 1024 });
+      let partNumber = 1;
+      for await (const chunk of input) {
+        const body = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        const uploaded = await client.send(new UploadPartCommand({
+          Bucket: bucket, Key: ARCHIVE_KEY, UploadId: uploadId,
+          PartNumber: partNumber, Body: body, ContentLength: body.length
+        }));
+        if (!uploaded.ETag) throw new Error("S3 multipart part did not return an ETag.");
+        parts.push({ ETag: uploaded.ETag, PartNumber: partNumber });
+        partNumber++;
+      }
+      if (!parts.length) throw new Error("WhatsApp auth archive is empty.");
+      await client.send(new CompleteMultipartUploadCommand({
+        Bucket: bucket, Key: ARCHIVE_KEY, UploadId: uploadId,
+        MultipartUpload: { Parts: parts }
+      }));
+    } catch (uploadError) {
+      try { await client.send(new AbortMultipartUploadCommand({ Bucket: bucket, Key: ARCHIVE_KEY, UploadId: uploadId })); } catch {}
+      throw uploadError;
+    }
     head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: ARCHIVE_KEY }));
     if (!head.ContentLength || head.ContentLength < 100) throw new Error("Uploaded auth archive is unexpectedly small.");
     await downloadArchive(client, bucket, ARCHIVE_KEY, local);
