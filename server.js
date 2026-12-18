@@ -1,7 +1,7 @@
 "use strict";
 const http=require("http"),fs=require("fs"),path=require("path"),crypto=require("crypto");
 const PORT=Number(process.env.PORT||8080),PUBLIC=path.join(__dirname,"public");
-const DATA_DIR=process.env.RAILWAY_VOLUME_MOUNT_PATH||"/data",DATA_FILE=path.join(DATA_DIR,"links.json"),CFG_FILE=path.join(DATA_DIR,"panel-config.json"),AUTH_DIR=path.join(DATA_DIR,"whatsapp-auth");
+const DATA_DIR=process.env.RAILWAY_VOLUME_MOUNT_PATH||"/data",DATA_FILE=path.join(DATA_DIR,"links.json"),CFG_FILE=path.join(DATA_DIR,"panel-config.json"),AUTH_DIR=path.join(DATA_DIR,"whatsapp-auth"),AUTH_DB=path.join(DATA_DIR,"whatsapp-auth.sqlite");
 const PASSWORD=process.env.PANEL_PASSWORD||"",SECRET=process.env.SESSION_SECRET||"",SESSION_MS=7*864e5,MAX_BODY=32768;
 let links=[],selectedGroups=[],activeLinkIds=new Set(),inviteValidationRunning=false,wa={state:"disconnected",qr:null,error:null,groups:[],socket:null,starting:false,retry:null,saveCreds:null};
 const mkdir=()=>fs.mkdirSync(DATA_DIR,{recursive:true});
@@ -79,7 +79,7 @@ async function startWhatsApp(){
  try{
   const baileys=await import("baileys"),makeSocket=baileys.default||baileys.makeWASocket;
   // Safety: never reset or delete WhatsApp auth state during startup.
-  const {state,saveCreds}=await baileys.useMultiFileAuthState(AUTH_DIR);wa.saveCreds=saveCreds;
+  const {state,saveCreds}=await require("./auth-store").useSqliteAuthState({baileys,fs,path,DATA_DIR,AUTH_DIR,AUTH_DB});wa.saveCreds=saveCreds;
   const browser=baileys.Browsers?.macOS?baileys.Browsers.macOS("Desktop"):["Mac OS","Chrome","10.15.7"];
   const sock=makeSocket({auth:state,printQRInTerminal:false,browser,syncFullHistory:true,markOnlineOnConnect:false});wa.socket=sock;
   sock.ev.on("creds.update",saveCreds);
