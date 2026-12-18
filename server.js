@@ -3,6 +3,7 @@ const fs = require("fs");
 const path = require("path");
 
 const crypto = require("crypto");
+const net = require("net");
 
 const PANEL_PASSWORD = process.env.PANEL_PASSWORD;
 if (!PANEL_PASSWORD) {
@@ -43,12 +44,33 @@ function getCookie(req, name) {
 const cookieAttrs = "; Path=/; HttpOnly; Secure; SameSite=Strict";
 
 // Rate limit failed logins: 5 per 15 min per client IP, plus a global cap.
-const WINDOW_MS = 15 * 60 * 1000, MAX_FAILS = 5, GLOBAL_MAX = 100;
+const WINDOW_MS = 15 * 60 * 1000, MAX_FAILS = 5, GLOBAL_MAX = 1000;
 const fails = new Map();
 let globalFails = [];
+// Behind Railway's edge proxy the client IP is in X-Real-IP, which the edge sets itself
+// (a client-sent value is overwritten). Outside Railway, headers are untrusted and the
+// socket address is used. TRUST_PROXY=true/false overrides the detection.
+const TRUST_PROXY = process.env.TRUST_PROXY
+  ? process.env.TRUST_PROXY === "true"
+  : Boolean(process.env.RAILWAY_ENVIRONMENT_ID || process.env.RAILWAY_PUBLIC_DOMAIN);
+function normalizeIp(raw) {
+  let ip = String(raw || "").trim().replace(/^::ffff:/i, "");
+  if (net.isIPv6(ip)) {
+    // A single user controls a whole /64; key on it so rotating addresses can't bypass the limit.
+    const groups = ip.includes("::")
+      ? (() => { const [h, t] = ip.split("::"); const hh = h ? h.split(":") : [], tt = t ? t.split(":") : [];
+          return [...hh, ...Array(8 - hh.length - tt.length).fill("0"), ...tt]; })()
+      : ip.split(":");
+    return groups.slice(0, 4).map((g) => g.toLowerCase().replace(/^0+(?=.)/, "")).join(":") + "::/64";
+  }
+  return net.isIPv4(ip) ? ip : "";
+}
 function clientIp(req) {
-  const xff = (req.headers["x-forwarded-for"] || "").split(",").map((s) => s.trim()).filter(Boolean);
-  return xff.length ? xff[xff.length - 1] : req.socket.remoteAddress;
+  if (TRUST_PROXY) {
+    const real = normalizeIp(req.headers["x-real-ip"]);
+    if (real) return real;
+  }
+  return normalizeIp(req.socket.remoteAddress) || "unknown";
 }
 function recent(arr) { const t = Date.now() - WINDOW_MS; return arr.filter((x) => x > t); }
 function limited(ip) {
@@ -58,6 +80,7 @@ function limited(ip) {
   return l.length >= MAX_FAILS || globalFails.length >= GLOBAL_MAX;
 }
 function recordFail(ip) {
+  if (fails.size > 10000 && !fails.has(ip)) fails.delete(fails.keys().next().value);
   fails.set(ip, [...recent(fails.get(ip) || []), Date.now()]);
   globalFails.push(Date.now());
 }
