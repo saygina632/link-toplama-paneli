@@ -32,8 +32,9 @@ function start({http,fs,path,crypto,DATA_DIR,PASSWORD}){
  }
  const server=http.createServer((req,res)=>{
   if(req.method!=="GET"&&req.method!=="HEAD"){res.writeHead(405,{"Allow":"GET, HEAD","Cache-Control":"no-store"});return res.end()}
-  if(req.url!=="/diag"&&req.url!=="/health"){res.writeHead(404,{"Cache-Control":"no-store"});return res.end()}
-  if(req.url==="/health"){res.writeHead(200,{"Content-Type":"application/json"});return res.end(JSON.stringify({ok:true,mode:"diag-readonly"}))}
+  const pathname=new URL(req.url,"http://localhost").pathname;
+  if(pathname!=="/diag"&&pathname!=="/health"){res.writeHead(404,{"Cache-Control":"no-store"});return res.end()}
+  if(pathname==="/health"){res.writeHead(200,{"Content-Type":"application/json"});return res.end(JSON.stringify({ok:true,mode:"diag-readonly"}))}
   if(!auth(req,res))return;
   const root=statEntry(DATA_DIR),items=[];
   let disk=null;
