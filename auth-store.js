@@ -2,7 +2,6 @@
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
-const crypto = require("crypto");
 const tar = require("tar");
 const Database = require("better-sqlite3");
 const { S3Client, PutObjectCommand, HeadObjectCommand, GetObjectCommand } = require("@aws-sdk/client-s3");
@@ -10,7 +9,7 @@ const { Upload } = require("@aws-sdk/lib-storage");
 const { pipeline } = require("stream/promises");
 
 const ARCHIVE_KEY = "backups/whatsapp-auth-initial.tar.gz";
-const fixFileName = file => file.replace(/\\/g, "__").replace(/:/g, "-");
+const fixFileName = file => file.replace(/\\//g, "__").replace(/:/g, "-");
 
 function walkFiles(root) {
   const out = [];
@@ -26,8 +25,13 @@ function walkFiles(root) {
   return out;
 }
 
-function volumeInventory(root) {
-  const files = walkFiles(root);
+function legacyNames(dataDir) {
+  return fs.readdirSync(dataDir).filter(name => name === "whatsapp-auth" || name.startsWith("whatsapp-auth-backup-"));
+}
+
+function legacyInventory(dataDir) {
+  const files = [];
+  for (const name of legacyNames(dataDir)) files.push(...walkFiles(path.join(dataDir, name)));
   return { files: files.length, bytes: files.reduce((n, f) => n + fs.statSync(f.abs).size, 0) };
 }
 
@@ -72,25 +76,66 @@ async function verifyArchive(archivePath, expected) {
   return { files, bytes };
 }
 
-async function createVerifiedArchive(dataDir) {
+async function restoreLegacyFromArchive(dataDir, archivePath) {
+  for (const name of legacyNames(dataDir)) {
+    fs.rmSync(path.join(dataDir, name), { recursive: true, force: true });
+  }
+  await tar.x({ file: archivePath, cwd: dataDir, gzip: true, strict: true });
+  const restored = legacyInventory(dataDir);
+  if (!restored.files) throw new Error("Verified archive did not restore WhatsApp auth files.");
+  return restored;
+}
+
+async function createOrVerifyArchive(dataDir) {
   const { client, bucket } = makeS3();
-  const entries = fs.readdirSync(dataDir).filter(name => !["whatsapp-auth.sqlite","whatsapp-auth.sqlite-wal","whatsapp-auth.sqlite-shm"].includes(name));
-  const expected = volumeInventory(dataDir);
-  if (!fs.existsSync(path.join(dataDir, "whatsapp-auth", "creds.json"))) {
+  const local = path.join(os.tmpdir(), "wa-auth-archive-verify-" + process.pid + ".tar.gz");
+  let head = null;
+  try {
+    head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: ARCHIVE_KEY }));
+  } catch (error) {
+    const status = error?.$metadata?.httpStatusCode;
+    if (status !== 404 && error?.name !== "NotFound" && error?.name !== "NoSuchKey") throw error;
+  }
+
+  if (head) {
+    const expected = { files: Number(head.Metadata?.authfiles), bytes: Number(head.Metadata?.authbytes) };
+    if (!Number.isFinite(expected.files) || !Number.isFinite(expected.bytes) || expected.files < 1) {
+      throw new Error("Existing WhatsApp archive has no valid verification manifest; refusing to overwrite it.");
+    }
+    await downloadArchive(client, bucket, ARCHIVE_KEY, local);
+    const verified = await verifyArchive(local, expected);
+    const current = legacyInventory(dataDir);
+    if (current.files !== expected.files || current.bytes !== expected.bytes) {
+      const restored = await restoreLegacyFromArchive(dataDir, local);
+      if (restored.files !== expected.files || restored.bytes !== expected.bytes) {
+        throw new Error("Restored WhatsApp auth archive does not match its verification manifest.");
+      }
+    }
+    return { client, bucket, key: ARCHIVE_KEY, local, expected, verified, archiveBytes: head.ContentLength || 0 };
+  }
+
+  const names = legacyNames(dataDir);
+  const expected = legacyInventory(dataDir);
+  if (!names.includes("whatsapp-auth") || !fs.existsSync(path.join(dataDir, "whatsapp-auth", "creds.json"))) {
     throw new Error("Current WhatsApp credentials file is missing; refusing migration.");
   }
-  const stream = tar.c({ cwd: dataDir, gzip: true, portable: true }, entries);
+  const stream = tar.c({ cwd: dataDir, gzip: true, portable: true }, names);
   const upload = new Upload({
     client,
-    params: { Bucket: bucket, Key: ARCHIVE_KEY, Body: stream, ContentType: "application/gzip" },
+    params: {
+      Bucket: bucket,
+      Key: ARCHIVE_KEY,
+      Body: stream,
+      ContentType: "application/gzip",
+      Metadata: { authfiles: String(expected.files), authbytes: String(expected.bytes), version: "1" }
+    },
     queueSize: 2,
     partSize: 5 * 1024 * 1024,
     leavePartsOnError: false
   });
   await upload.done();
-  const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: ARCHIVE_KEY }));
+  head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: ARCHIVE_KEY }));
   if (!head.ContentLength || head.ContentLength < 100) throw new Error("Uploaded auth archive is unexpectedly small.");
-  const local = path.join(os.tmpdir(), "wa-auth-archive-verify-" + process.pid + ".tar.gz");
   await downloadArchive(client, bucket, ARCHIVE_KEY, local);
   const verified = await verifyArchive(local, expected);
   return { client, bucket, key: ARCHIVE_KEY, local, expected, verified, archiveBytes: head.ContentLength };
@@ -112,6 +157,7 @@ function buildDatabaseFromFiles(authDir, tempDbPath, baileys, backupKey) {
     const tx = db.transaction(() => {
       for (const file of files) {
         const raw = fs.readFileSync(file.abs, "utf8");
+        if (file.relative.endsWith(".json")) JSON.parse(raw, BufferJSON.reviver);
         if (file.relative === "creds.json") {
           const parsed = JSON.parse(raw, BufferJSON.reviver);
           if (!parsed || typeof parsed !== "object") throw new Error("creds.json is invalid.");
@@ -148,22 +194,9 @@ function verifyDatabase(dbPath) {
 }
 
 function removeLegacyFolders(dataDir) {
-  const names = fs.readdirSync(dataDir);
-  for (const name of names) {
-    if (name === "whatsapp-auth" || name.startsWith("whatsapp-auth-backup-")) {
-      fs.rmSync(path.join(dataDir, name), { recursive: true, force: false });
-    }
+  for (const name of legacyNames(dataDir)) {
+    fs.rmSync(path.join(dataDir, name), { recursive: true, force: false });
   }
-}
-
-async function restoreArchiveIfNeeded(dataDir, authDir) {
-  if (fs.existsSync(authDir)) return;
-  const { client, bucket } = makeS3();
-  const local = path.join(os.tmpdir(), "wa-auth-recovery-" + process.pid + ".tar.gz");
-  await downloadArchive(client, bucket, ARCHIVE_KEY, local);
-  await tar.x({ file: local, cwd: dataDir, gzip: true, strict: true });
-  fs.rmSync(local, { force: true });
-  if (!fs.existsSync(path.join(authDir, "creds.json"))) throw new Error("Recovered archive did not restore WhatsApp credentials.");
 }
 
 async function useSqliteAuthState({ baileys, DATA_DIR, AUTH_DIR, AUTH_DB }) {
@@ -176,29 +209,29 @@ async function useSqliteAuthState({ baileys, DATA_DIR, AUTH_DIR, AUTH_DB }) {
     try { verifyDatabase(AUTH_DB); }
     catch (error) {
       if (fs.existsSync(AUTH_DIR)) throw error;
-      fs.rmSync(AUTH_DB, { force: true });
-      await restoreArchiveIfNeeded(DATA_DIR, AUTH_DIR);
+      const backup = await createOrVerifyArchive(DATA_DIR);
+      try { fs.rmSync(AUTH_DB, { force: true }); await restoreLegacyFromArchive(DATA_DIR, backup.local); }
+      finally { fs.rmSync(backup.local, { force: true }); }
     }
-  }
-  if (!fs.existsSync(AUTH_DB) && !fs.existsSync(AUTH_DIR)) {
-    await restoreArchiveIfNeeded(DATA_DIR, AUTH_DIR);
   }
 
   if (!fs.existsSync(AUTH_DB)) {
-    const backup = await createVerifiedArchive(DATA_DIR);
+    const backup = await createOrVerifyArchive(DATA_DIR);
     const tempDb = path.join(os.tmpdir(), "wa-auth-migration-" + process.pid + ".sqlite");
+    let legacyRemovalStarted = false;
     try {
       const migrated = buildDatabaseFromFiles(AUTH_DIR, tempDb, baileys, backup.key);
       // Only after a verified remote archive and a validated temporary SQLite database may legacy files be removed.
+      legacyRemovalStarted = true;
       removeLegacyFolders(DATA_DIR);
       fs.copyFileSync(tempDb, AUTH_DB);
       const check = verifyDatabase(AUTH_DB);
       console.log("WhatsApp auth migration verified:", JSON.stringify({ archiveKey: backup.key, archiveBytes: backup.archiveBytes, archivedFiles: backup.verified.files, migratedFiles: migrated.files, sqliteFiles: check.count, integrity: check.integrity }));
     } catch (error) {
-      if (!fs.existsSync(AUTH_DIR) && fs.existsSync(backup.local)) {
+      if (legacyRemovalStarted && fs.existsSync(backup.local)) {
         try {
           fs.rmSync(AUTH_DB, { force: true });
-          await tar.x({ file: backup.local, cwd: DATA_DIR, gzip: true, strict: true });
+          await restoreLegacyFromArchive(DATA_DIR, backup.local);
         } catch (restoreError) { console.error("Local archive restore failed:", restoreError.message); }
       }
       throw error;
@@ -259,4 +292,4 @@ async function useSqliteAuthState({ baileys, DATA_DIR, AUTH_DIR, AUTH_DB }) {
   return { state, saveCreds };
 }
 
-module.exports = { useSqliteAuthState, buildDatabaseFromFiles, verifyDatabase };
+module.exports = { useSqliteAuthState, buildDatabaseFromFiles, verifyDatabase, fixFileName };
