@@ -20,7 +20,7 @@ function cleanUrl(v){const u=new URL(String(v||""));if(!["https:","http:"].inclu
 function auth(req,res){if(valid(req))return false;send(res,401,{error:"Oturum gerekli."});return true}
 function inviteLinks(text){const found=String(text||"").match(/https?:\/\/(?:chat\.whatsapp\.com|whatsapp\.com)\/[^\s<>()"'\]]+/gi)||[];return [...new Set(found.map(x=>x.replace(/[.,!?;]+$/,""))) ]}
 function messageText(m){const c=m.message||{};return c.conversation||c.extendedTextMessage?.text||c.imageMessage?.caption||c.videoMessage?.caption||c.documentMessage?.caption||""}
-function inviteCode(url){try{const u=new URL(url);if(!["chat.whatsapp.com","www.whatsapp.com","whatsapp.com"].includes(u.hostname.toLowerCase()))return "";const code=u.pathname.replace(/^\\/|\\/$/g,"");return /^[A-Za-z0-9_-]{10,}$/.test(code)?code:""}catch{return ""}}
+function inviteCode(url){try{const u=new URL(url);if(!["chat.whatsapp.com","www.whatsapp.com","whatsapp.com"].includes(u.hostname.toLowerCase()))return "";const parts=u.pathname.split("/").filter(Boolean);if(parts.length!==1)return "";const code=parts[0];return /^[A-Za-z0-9_-]{10,}$/.test(code)?code:""}catch{return ""}}
 async function isActiveInvite(sock,url){const code=inviteCode(url);if(!code)return false;try{const info=await sock.groupGetInviteInfo(code);return !!info?.id}catch(e){return false}}
 async function refreshActiveLinks(sock){
  if(inviteValidationRunning||wa.socket!==sock||wa.state!=="connected")return;
