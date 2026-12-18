@@ -115,7 +115,7 @@ async function startWhatsApp(){
   sock.ev.on("messages.upsert",({messages,type})=>{
    if(type==="notify"||type==="append")void collectMessages(messages,"live");
   });
- }catch(e){wa.socket=null;wa.state="error";wa.error=e.message;clearTimeout(wa.retry);wa.retry=setTimeout(()=>startWhatsApp(),15000)}
+ }catch(e){wa.socket=null;wa.state="error";wa.error=e.message;console.error("WhatsApp startup/auth migration failed:",e?.stack||e);clearTimeout(wa.retry);wa.retry=setTimeout(()=>startWhatsApp(),15000)}
  finally{wa.starting=false}
 }
 function stopWhatsApp(){clearTimeout(wa.retry);if(wa.socket){try{wa.socket.end(undefined)}catch{}wa.socket=null}wa.state="disconnected";wa.qr=null}
