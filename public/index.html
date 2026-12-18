@@ -2,13 +2,15 @@
 <html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Link Toplama Paneli</title>
 <style>body{font-family:system-ui;max-width:640px;margin:2rem auto;padding:0 1rem}input{padding:.5rem;width:100%;box-sizing:border-box;margin:.25rem 0}button{padding:.5rem 1rem}.warn{background:#fff3cd;padding:.75rem;border-radius:6px}li{margin:.4rem 0}</style></head>
-<body><h1>Link Toplama Paneli</h1>
+<body><h1>Link Toplama Paneli</h1><button id="out" style="float:right">Çıkış</button>
 <p class="warn" id="status">Durum yükleniyor…</p>
 <form id="f"><input id="u" type="url" placeholder="https://..." required><input id="n" placeholder="Not (isteğe bağlı)"><button>Ekle</button></form>
 <ul id="list"></ul>
 <script>
+document.getElementById('out').onclick=async()=>{await fetch('/logout',{method:'POST'});location.href='/login'};
 async function load(){
-  const s=await (await fetch('/api/status')).json();
+  const sr=await fetch('/api/status');if(sr.status===401){location.href='/login';return}
+  const s=await sr.json();
   document.getElementById('status').textContent = s.whatsappConnected
     ? 'WhatsApp bağlı.' : 'WhatsApp bağlantısı kurulmadı: otomatik toplama kapalı. Linkleri elle ekleyin.';
   const l=await (await fetch('/api/links')).json();
