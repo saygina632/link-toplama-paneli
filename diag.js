@@ -50,7 +50,28 @@ function start({http,fs,path,crypto,DATA_DIR,PASSWORD}){
   walk(DATA_DIR,0,stats,top);
   top.sort((a,b)=>b.bytes-a.bytes);
   const backups=names.filter(n=>n.startsWith("whatsapp-auth-backup-")).map(n=>({...statEntry(path.join(DATA_DIR,n)),...(stats.directories[n]||{bytes:0,files:0}),fileCount:(stats.directories[n]||{files:0}).files}));
-  const result={mode:"diag-readonly",generatedAt:new Date().toISOString(),readOnly:true,root,disk,importantFiles:items,directories:stats.directories,authBackups:backups,topFiles:top.slice(0,50),scannedFiles:stats.files,totalFileBytes:stats.bytes,scanErrors:stats.errors,scanCapped:false};
+  const backupComparison=[];
+  for(const backupName of names.filter(n=>n.startsWith("whatsapp-auth-backup-"))){
+   const backupRoot=path.join(DATA_DIR,backupName),authRoot=path.join(DATA_DIR,"whatsapp-auth");
+   const comparison={backupName,files:0,identical:0,different:0,missingFromCurrent:0,errors:0};
+   const compare=(dir,relative="")=>{
+    let entries;try{entries=fs.readdirSync(dir)}catch{comparison.errors++;return}
+    for(const entry of entries){
+     const bp=path.join(dir,entry),rel=path.join(relative,entry),ap=path.join(authRoot,rel);
+     let st;try{st=fs.lstatSync(bp)}catch{comparison.errors++;continue}
+     if(st.isSymbolicLink())continue;
+     if(st.isDirectory()){compare(bp,rel);continue}
+     if(!st.isFile())continue;
+     comparison.files++;
+     try{const current=fs.readFileSync(ap),backup=fs.readFileSync(bp);if(current.equals(backup))comparison.identical++;else comparison.different++}
+     catch(e){if(e.code==="ENOENT")comparison.missingFromCurrent++;else comparison.errors++}
+    }
+   };
+   compare(backupRoot);
+   comparison.allIdentical=comparison.files>0&&comparison.identical===comparison.files&&comparison.errors===0;
+   backupComparison.push(comparison);
+  }
+  const result={mode:"diag-readonly",generatedAt:new Date().toISOString(),readOnly:true,root,disk,importantFiles:items,directories:stats.directories,authBackups:backups,backupComparison,topFiles:top.slice(0,50),scannedFiles:stats.files,totalFileBytes:stats.bytes,scanErrors:stats.errors,scanCapped:false};
   console.log("DIAG_REPORT "+JSON.stringify(result));
   res.writeHead(200,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY"});
   res.end(JSON.stringify(result,null,2));
