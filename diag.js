@@ -6,8 +6,11 @@ function start({http,fs,path,crypto,DATA_DIR,PASSWORD}){
  const safe=(p)=>p.replace(/\\/g,"/");
  function auth(req,res){
   const supplied=String(req.headers["x-panel-password"]||"");
-  const a=Buffer.from(supplied),b=Buffer.from(PASSWORD||"");
-  if(!b.length||a.length!==b.length||!crypto.timingSafeEqual(a,b)){
+  const queryToken=new URL(req.url,"http://localhost").searchParams.get("token")||"";
+  const expected=process.env.DIAG_TOKEN||PASSWORD||"";
+  const candidates=[supplied,queryToken].filter(Boolean);
+  const ok=!!expected&&candidates.some(value=>{const a=Buffer.from(value),b=Buffer.from(expected);return a.length===b.length&&crypto.timingSafeEqual(a,b)});
+  if(!ok){
    res.writeHead(401,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","WWW-Authenticate":"PanelPassword"});
    res.end(JSON.stringify({error:"Unauthorized"}));return false;
   }
