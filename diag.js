@@ -3,7 +3,7 @@
 function start({http,fs,path,crypto,DATA_DIR,PASSWORD}){
  const port=Number(process.env.PORT||8080);
  const maxFiles=25;
- const safe=(p)=>p.replace(/\\\\/g,"/");
+ const safe=(p)=>p.replace(/\\/g,"/");
  function auth(req,res){
   const supplied=String(req.headers["x-panel-password"]||"");
   const a=Buffer.from(supplied),b=Buffer.from(PASSWORD||"");
@@ -40,8 +40,12 @@ function start({http,fs,path,crypto,DATA_DIR,PASSWORD}){
    try{const s=fs.lstatSync(p);items.push({name,type:s.isDirectory()?"directory":"file",bytes:s.isDirectory()?null:s.size})}catch(e){items.push({name,present:false,error:e.code||"not_found"})}
   }
   let names=[];try{names=fs.readdirSync(DATA_DIR)}catch{}
-  const backups=names.filter(n=>n.startsWith("whatsapp-auth-backup-")).map(n=>statEntry(path.join(DATA_DIR,n)));
   const all=[];walk(DATA_DIR,all,0);
+  const backups=names.filter(n=>n.startsWith("whatsapp-auth-backup-")).map(n=>{
+   const p=path.join(DATA_DIR,n),prefix=safe(p)+"/";
+   const files=all.filter(x=>x.path.startsWith(prefix));
+   return {...statEntry(p),bytes:files.reduce((sum,x)=>sum+x.bytes,0),fileCount:files.length};
+  });
   all.sort((a,b)=>b.bytes-a.bytes);
   const result={mode:"diag-readonly",generatedAt:new Date().toISOString(),readOnly:true,root,disk,importantFiles:items,authBackups:backups,topFiles:all.slice(0,maxFiles),scannedFiles:all.length,scanCapped:all.length>5000};
   res.writeHead(200,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY"});
