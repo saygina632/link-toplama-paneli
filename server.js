@@ -22,11 +22,19 @@ function inviteLinks(text){const found=String(text||"").match(/https?:\/\/(?:cha
 function messageText(m){const c=m.message||{};return c.conversation||c.extendedTextMessage?.text||c.imageMessage?.caption||c.videoMessage?.caption||c.documentMessage?.caption||""}
 async function refreshGroupList(sock){
  const gs=await sock.groupFetchAllParticipating(),entries=Object.entries(gs||{});
- const rows=entries.map(([id,g])=>({id,name:String(g.subject||"").trim(),participants:g.participants?.length||0}));
- for(let i=0;i<rows.length;i+=5){
-  await Promise.all(rows.slice(i,i+5).map(async row=>{
+ const rows=entries.map(([id,g])=>({id,name:String(g.subject||g.name||"").trim(),participants:g.participants?.length||0}));
+ // WhatsApp bazen grup listesini eksik konu bilgisiyle döndürür; eksik adları metadata'dan tekrar al.
+ for(let i=0;i<rows.length;i+=3){
+  await Promise.all(rows.slice(i,i+3).map(async row=>{
    if(row.name)return;
-   try{const meta=await sock.groupMetadata(row.id);row.name=String(meta?.subject||"").trim();if(meta?.participants?.length)row.participants=meta.participants.length}catch{}
+   for(let attempt=0;attempt<3&&!row.name;attempt++){
+    try{
+     const meta=await sock.groupMetadata(row.id);
+     row.name=String(meta?.subject||meta?.name||"").trim();
+     if(meta?.participants?.length)row.participants=meta.participants.length;
+    }catch{}
+    if(!row.name&&attempt<2)await new Promise(r=>setTimeout(r,700*(attempt+1)));
+   }
    if(!row.name)row.name="Grup adı alınamadı";
   }));
  }
@@ -42,7 +50,7 @@ async function startWhatsApp(){
    console.log("WhatsApp oturum önbelleği sıfırlandı; bağlantı arşivi ve grup seçimleri korundu.");
   }
   const {state,saveCreds}=await baileys.useMultiFileAuthState(AUTH_DIR);wa.saveCreds=saveCreds;
-  const sock=makeSocket({auth:state,printQRInTerminal:false,browser:["Link Toplama Paneli","Chrome","1.0.0"],syncFullHistory:false,markOnlineOnConnect:false});wa.socket=sock;
+  const sock=makeSocket({auth:state,printQRInTerminal:false,browser:["Link Toplama Paneli","Chrome","1.0.0"],syncFullHistory:true,markOnlineOnConnect:false});wa.socket=sock;
   sock.ev.on("creds.update",saveCreds);
   sock.ev.on("connection.update",async u=>{
    if(u.qr){try{const QR=await import("qrcode");wa.qr=await (QR.default||QR).toDataURL(u.qr);wa.state="qr"}catch(e){wa.error="QR üretilemedi: "+e.message}}
@@ -50,11 +58,27 @@ async function startWhatsApp(){
    if(u.connection==="close"){wa.socket=null;wa.qr=null;wa.state="disconnected";const code=u.lastDisconnect?.error?.output?.statusCode;if(code===baileys.DisconnectReason?.loggedOut){wa.state="logged_out";wa.error="WhatsApp oturumu kapatılmış. Yeniden QR eşleştirmesi gerekli."}else{clearTimeout(wa.retry);wa.retry=setTimeout(()=>startWhatsApp(),5000)}}
   });
   sock.ev.on("groups.update",async()=>{try{await refreshGroupList(sock)}catch{}});
-  sock.ev.on("messages.upsert",async({messages,type})=>{
-   if(type!=="notify")return;
-   for(const m of messages||[]){const jid=m.key?.remoteJid;if(!jid||!jid.endsWith("@g.us")||m.key?.fromMe||!selectedGroups.includes(jid))continue;
-    const text=messageText(m);for(const raw of inviteLinks(text)){try{const u=cleanUrl(raw);if(links.some(x=>x.url===u))continue;const group=wa.groups.find(g=>g.id===jid);links.push({id:crypto.randomUUID(),url:u,note:"",sourceGroup:group?.name||jid,sourceJid:jid,addedAt:new Date().toISOString(),method:"automatic"});saveLinks()}catch{}}
+  const collectMessages=(messages,source)=>{
+   let changed=false;
+   for(const m of messages||[]){
+    const jid=m.key?.remoteJid;
+    if(!jid||!jid.endsWith("@g.us")||m.key?.fromMe||!selectedGroups.includes(jid))continue;
+    const body=messageText(m);
+    for(const raw of inviteLinks(body)){
+     try{
+      const u=cleanUrl(raw);if(links.some(x=>x.url===u))continue;
+      const group=wa.groups.find(g=>g.id===jid);
+      links.push({id:crypto.randomUUID(),url:u,note:"",sourceGroup:group?.name||jid,sourceJid:jid,addedAt:new Date().toISOString(),method:source==="history"?"history":"automatic"});
+      changed=true;
+     }catch{}
+    }
    }
+   if(changed)saveLinks();
+  };
+  // WhatsApp'ın eşleştirme sırasında gönderdiği mevcut sohbet geçmişindeki grup linklerini de arşivle.
+  sock.ev.on("messaging-history.set",({messages})=>collectMessages(messages,"history"));
+  sock.ev.on("messages.upsert",({messages,type})=>{
+   if(type==="notify"||type==="append")collectMessages(messages,"live");
   });
  }catch(e){wa.socket=null;wa.state="error";wa.error=e.message;clearTimeout(wa.retry);wa.retry=setTimeout(()=>startWhatsApp(),15000)}
  finally{wa.starting=false}
