@@ -119,26 +119,32 @@ async function createOrVerifyArchive(dataDir) {
   if (!names.includes("whatsapp-auth") || !fs.existsSync(path.join(dataDir, "whatsapp-auth", "creds.json"))) {
     throw new Error("Current WhatsApp credentials file is missing; refusing migration.");
   }
-  const stream = tar.c({ cwd: dataDir, gzip: true, portable: true }, names);
-  const upload = new Upload({
-    client,
-    params: {
-      Bucket: bucket,
-      Key: ARCHIVE_KEY,
-      Body: stream,
-      ContentType: "application/gzip",
-      Metadata: { authfiles: String(expected.files), authbytes: String(expected.bytes), version: "1" }
-    },
-    queueSize: 2,
-    partSize: 5 * 1024 * 1024,
-    leavePartsOnError: false
-  });
-  await upload.done();
-  head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: ARCHIVE_KEY }));
-  if (!head.ContentLength || head.ContentLength < 100) throw new Error("Uploaded auth archive is unexpectedly small.");
-  await downloadArchive(client, bucket, ARCHIVE_KEY, local);
-  const verified = await verifyArchive(local, expected);
-  return { client, bucket, key: ARCHIVE_KEY, local, expected, verified, archiveBytes: head.ContentLength };
+  const uploadSource = path.join(os.tmpdir(), "wa-auth-archive-upload-" + process.pid + ".tar.gz");
+  try {
+    await tar.c({ cwd: dataDir, gzip: true, portable: true, file: uploadSource }, names);
+    const upload = new Upload({
+      client,
+      params: {
+        Bucket: bucket,
+        Key: ARCHIVE_KEY,
+        Body: fs.createReadStream(uploadSource),
+        ContentType: "application/gzip",
+        Metadata: { authfiles: String(expected.files), authbytes: String(expected.bytes), version: "1" }
+      },
+      queueSize: 2,
+      partSize: 5 * 1024 * 1024,
+      leavePartsOnError: false
+    });
+    await upload.done();
+    head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: ARCHIVE_KEY }));
+    if (!head.ContentLength || head.ContentLength < 100) throw new Error("Uploaded auth archive is unexpectedly small.");
+    await downloadArchive(client, bucket, ARCHIVE_KEY, local);
+    const verified = await verifyArchive(local, expected);
+    if (fs.statSync(uploadSource).size !== head.ContentLength) throw new Error("Remote archive size does not match the uploaded archive.");
+    return { client, bucket, key: ARCHIVE_KEY, local, expected, verified, archiveBytes: head.ContentLength };
+  } finally {
+    fs.rmSync(uploadSource, { force: true });
+  }
 }
 
 function buildDatabaseFromFiles(authDir, tempDbPath, baileys, backupKey) {
