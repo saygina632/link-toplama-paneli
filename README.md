@@ -1,4 +1,4 @@
 # link-toplama-paneli
 ## Giriş
 
-`PANEL_PASSWORD` ortam değişkeni zorunludur; ayarlı değilse uygulama başlamaz. /health dışındaki tüm yollar giriş gerektirir.
+`PANEL_PASSWORD` (giriş parolası) ve `SESSION_SECRET` (oturum imza anahtarı, en az 32 karakter rastgele değer) ortam değişkenleri zorunludur; biri eksikse uygulama başlamaz. /health dışındaki tüm yollar giriş gerektirir.

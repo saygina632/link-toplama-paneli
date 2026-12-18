@@ -9,10 +9,15 @@ if (!PANEL_PASSWORD) {
   console.error("PANEL_PASSWORD ayarlı değil; uygulama herkese açık çalıştırılmayacak. Çıkılıyor.");
   process.exit(1);
 }
+const SESSION_SECRET = process.env.SESSION_SECRET;
+if (!SESSION_SECRET || SESSION_SECRET.length < 32) {
+  console.error("SESSION_SECRET ayarlı değil veya 32 karakterden kısa; uygulama başlatılmıyor. Çıkılıyor.");
+  process.exit(1);
+}
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const COOKIE = "panel_session";
 const sha = (v) => crypto.createHash("sha256").update(String(v)).digest();
-const SESSION_KEY = crypto.createHmac("sha256", "panel-session-v1").update(PANEL_PASSWORD).digest();
+const SESSION_KEY = crypto.createHash("sha256").update(SESSION_SECRET).digest();
 const sign = (p) => crypto.createHmac("sha256", SESSION_KEY).update(p).digest("base64url");
 
 function makeSession() {
