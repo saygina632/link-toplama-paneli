@@ -62,12 +62,18 @@ async function startWhatsApp(){
  try{
   const baileys=await import("baileys"),makeSocket=baileys.default||baileys.makeWASocket;
   if(process.env.RESET_WA_AUTH_ONCE==="1"&&!fs.existsSync(path.join(DATA_DIR,".wa-auth-reset-v2"))){
+   if(fs.existsSync(AUTH_DIR)){
+    const backup=path.join(DATA_DIR,"whatsapp-auth-backup-"+Date.now());
+    fs.cpSync(AUTH_DIR,backup,{recursive:true});
+    console.log("Eski WhatsApp eşleştirme dosyaları yedeklendi:",backup);
+   }
    fs.rmSync(AUTH_DIR,{recursive:true,force:true});
    fs.writeFileSync(path.join(DATA_DIR,".wa-auth-reset-v2"),new Date().toISOString(),{mode:0o600});
-   console.log("WhatsApp oturum önbelleği sıfırlandı; bağlantı arşivi ve grup seçimleri korundu.");
+   console.log("Yalnızca panel eşleştirme oturumu yenilendi; WhatsApp sohbetleri, link arşivi ve grup seçimleri korunuyor.");
   }
   const {state,saveCreds}=await baileys.useMultiFileAuthState(AUTH_DIR);wa.saveCreds=saveCreds;
-  const sock=makeSocket({auth:state,printQRInTerminal:false,browser:["Link Toplama Paneli","Chrome","1.0.0"],syncFullHistory:false,markOnlineOnConnect:false});wa.socket=sock;
+  const browser=baileys.Browsers?.macOS?baileys.Browsers.macOS("Desktop"):["Mac OS","Chrome","10.15.7"];
+  const sock=makeSocket({auth:state,printQRInTerminal:false,browser,syncFullHistory:true,markOnlineOnConnect:false});wa.socket=sock;
   sock.ev.on("creds.update",saveCreds);
   sock.ev.on("connection.update",async u=>{
    if(u.qr){try{const QR=await import("qrcode");wa.qr=await (QR.default||QR).toDataURL(u.qr);wa.state="qr"}catch(e){wa.error="QR üretilemedi: "+e.message}}
@@ -80,7 +86,7 @@ async function startWhatsApp(){
    let changed=false;
    for(const m of messages||[]){
     const jid=m.key?.remoteJid;
-    if(!jid||!jid.endsWith("@g.us")||m.key?.fromMe||!selectedGroups.includes(jid))continue;
+    if(!jid||!jid.endsWith("@g.us")||!selectedGroups.includes(jid))continue;
     const body=messageText(m);
     for(const raw of inviteLinks(body)){
      try{
@@ -125,6 +131,6 @@ http.createServer(async(req,res)=>{
  }
  if(req.method!=="GET"&&req.method!=="HEAD")return send(res,405,{error:"Method not allowed"});
  let p;try{p=decodeURIComponent(url.pathname)}catch{return send(res,400,"Bad request","text/plain")}
- const file=path.resolve(PUBLIC,p==="/"?"index.html":p.replace(/^\/+ /,""));if(!file.startsWith(PUBLIC+path.sep))return send(res,403,"Forbidden","text/plain");
+ const file=path.resolve(PUBLIC,p==="/"?"index.html":p.replace(/^\/+/, ""));if(!file.startsWith(PUBLIC+path.sep))return send(res,403,"Forbidden","text/plain");
  fs.readFile(file,(e,data)=>{if(e)return send(res,404,"Not found","text/plain");const ext=path.extname(file),types={".html":"text/html; charset=utf-8",".js":"text/javascript; charset=utf-8",".css":"text/css; charset=utf-8",".svg":"image/svg+xml"};res.writeHead(200,{"Content-Type":types[ext]||"application/octet-stream","Cache-Control":ext===".html"?"no-store":"public, max-age=3600","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY"});res.end(req.method==="HEAD"?undefined:data)});
 }).listen(PORT,"0.0.0.0",()=>{console.log("Link panel listening on "+PORT);startWhatsApp()});
