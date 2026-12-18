@@ -1,59 +1,70 @@
 "use strict";
-const http = require("http"), fs = require("fs"), path = require("path"), crypto = require("crypto");
-const PORT = Number(process.env.PORT || 8080), PUBLIC = path.join(__dirname, "public");
-const DATA_DIR = process.env.RAILWAY_VOLUME_MOUNT_PATH || "/data", DATA_FILE = path.join(DATA_DIR, "links.json");
-const PASSWORD = process.env.PANEL_PASSWORD || "", SECRET = process.env.SESSION_SECRET || "";
-const SESSION_MS = 7 * 24 * 60 * 60 * 1000, MAX_BODY = 32 * 1024;
-let links = [], loginAttempts = new Map();
-if (!PASSWORD || !SECRET || SECRET.length < 32) console.error("PANEL_PASSWORD ve güçlü SESSION_SECRET gerekli.");
-function loadData(){ try { fs.mkdirSync(DATA_DIR,{recursive:true}); const d=JSON.parse(fs.readFileSync(DATA_FILE,"utf8")); links=Array.isArray(d.links)?d.links:[]; } catch(e){ if(e.code!=="ENOENT") console.error("Veri okunamadı:",e.message); } }
-function saveData(){ fs.mkdirSync(DATA_DIR,{recursive:true}); const t=DATA_FILE+".tmp"; fs.writeFileSync(t,JSON.stringify({version:1,links},null,2),{mode:0o600}); fs.renameSync(t,DATA_FILE); }
-function sign(v){ return crypto.createHmac("sha256",SECRET).update(v).digest("base64url"); }
-function makeSession(){ const p=Buffer.from(JSON.stringify({exp:Date.now()+SESSION_MS,nonce:crypto.randomBytes(24).toString("base64url")})).toString("base64url"); return p+"."+sign(p); }
-function validSession(req){
- if(!SECRET)return false;
- const jar={}; (req.headers.cookie||"").split(";").forEach(x=>{const i=x.indexOf("=");if(i>0)jar[x.slice(0,i).trim()]=x.slice(i+1).trim();});
- const parts=(jar.panel_session||"").split("."); if(parts.length!==2)return false;
- const a=Buffer.from(sign(parts[0])),b=Buffer.from(parts[1]); if(a.length!==b.length||!crypto.timingSafeEqual(a,b))return false;
- try{return JSON.parse(Buffer.from(parts[0],"base64url").toString()).exp>Date.now();}catch{return false;}
+const http=require("http"),fs=require("fs"),path=require("path"),crypto=require("crypto");
+const PORT=Number(process.env.PORT||8080),PUBLIC=path.join(__dirname,"public");
+const DATA_DIR=process.env.RAILWAY_VOLUME_MOUNT_PATH||"/data",DATA_FILE=path.join(DATA_DIR,"links.json"),CFG_FILE=path.join(DATA_DIR,"panel-config.json"),AUTH_DIR=path.join(DATA_DIR,"whatsapp-auth");
+const PASSWORD=process.env.PANEL_PASSWORD||"",SECRET=process.env.SESSION_SECRET||"",SESSION_MS=7*864e5,MAX_BODY=32768;
+let links=[],selectedGroups=[],wa={state:"disconnected",qr:null,error:null,groups:[],socket:null,starting:false,retry:null,saveCreds:null};
+const mkdir=()=>fs.mkdirSync(DATA_DIR,{recursive:true});
+function readJson(file,fallback){try{return JSON.parse(fs.readFileSync(file,"utf8"))}catch{return fallback}}
+function atomic(file,data){mkdir();const tmp=file+".tmp";fs.writeFileSync(tmp,JSON.stringify(data,null,2),{mode:0o600});fs.renameSync(tmp,file)}
+function load(){mkdir();const d=readJson(DATA_FILE,{links:[]});links=Array.isArray(d.links)?d.links:[];const c=readJson(CFG_FILE,{selectedGroups:[]});selectedGroups=Array.isArray(c.selectedGroups)?c.selectedGroups:[]}
+function saveLinks(){atomic(DATA_FILE,{version:2,links})}function saveConfig(){atomic(CFG_FILE,{selectedGroups})}
+function sign(v){return crypto.createHmac("sha256",SECRET).update(v).digest("base64url")}
+function session(){const p=Buffer.from(JSON.stringify({exp:Date.now()+SESSION_MS,n:crypto.randomBytes(24).toString("base64url")})).toString("base64url");return p+"."+sign(p)}
+function valid(req){if(!SECRET)return false;const c={};(req.headers.cookie||"").split(";").forEach(x=>{const i=x.indexOf("=");if(i>0)c[x.slice(0,i).trim()]=x.slice(i+1).trim()});const p=(c.panel_session||"").split(".");if(p.length!==2)return false;const a=Buffer.from(sign(p[0])),b=Buffer.from(p[1]);if(a.length!==b.length||!crypto.timingSafeEqual(a,b))return false;try{return JSON.parse(Buffer.from(p[0],"base64url")).exp>Date.now()}catch{return false}}
+function send(res,code,data,type="application/json; charset=utf-8",headers={}){res.writeHead(code,{"Content-Type":type,"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'",...headers});res.end(typeof data==="string"?data:JSON.stringify(data))}
+const cookie=(v,age)=>"panel_session="+v+"; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age="+age;
+function body(req){return new Promise((resolve,reject)=>{let s="";req.on("data",c=>{s+=c;if(s.length>MAX_BODY){reject(Error("too_large"));req.destroy()}});req.on("end",()=>{try{resolve(JSON.parse(s||"{}"))}catch{reject(Error("invalid_json"))}});req.on("error",reject)})}
+function same(req){if(!req.headers.origin)return true;try{return new URL(req.headers.origin).host===req.headers.host}catch{return false}}
+function cleanUrl(v){const u=new URL(String(v||""));if(!["https:","http:"].includes(u.protocol)||u.username||u.password)throw Error("url");u.hash="";return u.href}
+function auth(req,res){if(valid(req))return false;send(res,401,{error:"Oturum gerekli."});return true}
+function inviteLinks(text){const found=String(text||"").match(/https?:\/\/(?:chat\.whatsapp\.com|whatsapp\.com)\/[^\s<>()"'\]]+/gi)||[];return [...new Set(found.map(x=>x.replace(/[.,!?;]+$/,""))) ]}
+function messageText(m){const c=m.message||{};return c.conversation||c.extendedTextMessage?.text||c.imageMessage?.caption||c.videoMessage?.caption||c.documentMessage?.caption||""}
+async function startWhatsApp(){
+ if(wa.starting||wa.socket)return;wa.starting=true;wa.state="connecting";wa.error=null;
+ try{
+  const baileys=await import("baileys"),makeSocket=baileys.default||baileys.makeWASocket;
+  const {state,saveCreds}=await baileys.useMultiFileAuthState(AUTH_DIR);wa.saveCreds=saveCreds;
+  const sock=makeSocket({auth:state,printQRInTerminal:false,browser:["Link Toplama Paneli","Chrome","1.0.0"],syncFullHistory:false,markOnlineOnConnect:false});wa.socket=sock;
+  sock.ev.on("creds.update",saveCreds);
+  sock.ev.on("connection.update",async u=>{
+   if(u.qr){try{const QR=await import("qrcode");wa.qr=await (QR.default||QR).toDataURL(u.qr);wa.state="qr"}catch(e){wa.error="QR üretilemedi: "+e.message}}
+   if(u.connection==="open"){wa.state="connected";wa.qr=null;wa.error=null;try{const gs=await sock.groupFetchAllParticipating();wa.groups=Object.entries(gs||{}).map(([id,g])=>({id,name:g.subject||id,participants:g.participants?.length||0})).sort((a,b)=>a.name.localeCompare(b.name,"tr"))}catch(e){wa.error="Grup listesi alınamadı: "+e.message}}
+   if(u.connection==="close"){wa.socket=null;wa.qr=null;wa.state="disconnected";const code=u.lastDisconnect?.error?.output?.statusCode;if(code===baileys.DisconnectReason?.loggedOut){wa.state="logged_out";wa.error="WhatsApp oturumu kapatılmış. Yeniden QR eşleştirmesi gerekli."}else{clearTimeout(wa.retry);wa.retry=setTimeout(()=>startWhatsApp(),5000)}}
+  });
+  sock.ev.on("groups.update",async()=>{try{const gs=await sock.groupFetchAllParticipating();wa.groups=Object.entries(gs||{}).map(([id,g])=>({id,name:g.subject||id,participants:g.participants?.length||0})).sort((a,b)=>a.name.localeCompare(b.name,"tr"))}catch{}});
+  sock.ev.on("messages.upsert",async({messages,type})=>{
+   if(type!=="notify")return;
+   for(const m of messages||[]){const jid=m.key?.remoteJid;if(!jid||!jid.endsWith("@g.us")||m.key?.fromMe||!selectedGroups.includes(jid))continue;
+    const text=messageText(m);for(const raw of inviteLinks(text)){try{const u=cleanUrl(raw);if(links.some(x=>x.url===u))continue;const group=wa.groups.find(g=>g.id===jid);links.push({id:crypto.randomUUID(),url:u,note:"",sourceGroup:group?.name||jid,sourceJid:jid,addedAt:new Date().toISOString(),method:"automatic"});saveLinks()}catch{}}
+   }
+  });
+ }catch(e){wa.socket=null;wa.state="error";wa.error=e.message;clearTimeout(wa.retry);wa.retry=setTimeout(()=>startWhatsApp(),15000)}
+ finally{wa.starting=false}
 }
-function send(res,code,body,type="application/json; charset=utf-8",headers={}){res.writeHead(code,{"Content-Type":type,"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'",...headers});res.end(typeof body==="string"?body:JSON.stringify(body));}
-function cookie(v,age){return "panel_session="+v+"; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age="+age;}
-function readBody(req){return new Promise((resolve,reject)=>{let raw="";req.on("data",c=>{raw+=c;if(raw.length>MAX_BODY){reject(new Error("too_large"));req.destroy();}});req.on("end",()=>{try{resolve(JSON.parse(raw||"{}"));}catch{reject(new Error("invalid_json"));}});req.on("error",reject);});}
-function sameOrigin(req){if(!req.headers.origin)return true;try{return new URL(req.headers.origin).host===req.headers.host;}catch{return false;}}
-function cleanUrl(input){const u=new URL(String(input||""));if(!["http:","https:"].includes(u.protocol)||u.username||u.password)throw new Error("invalid_url");u.hash="";return u.href;}
-function authRequired(req,res){if(validSession(req))return false;send(res,401,{error:"Oturum gerekli."});return true;}
-loadData();
+function stopWhatsApp(){clearTimeout(wa.retry);if(wa.socket){try{wa.socket.end(undefined)}catch{}wa.socket=null}wa.state="disconnected";wa.qr=null}
+load();
 http.createServer(async(req,res)=>{
  const url=new URL(req.url,"http://localhost");
- if(req.method==="GET"&&url.pathname==="/health")return send(res,200,{ok:true});
- if(req.method==="POST"&&url.pathname==="/api/login"){
-  if(!sameOrigin(req))return send(res,403,{error:"İstek kaynağı doğrulanamadı."});
-  const ip=req.socket.remoteAddress||"unknown",s=loginAttempts.get(ip)||{count:0,until:0};
-  if(s.until>Date.now())return send(res,429,{error:"Çok fazla deneme. Biraz bekleyin."});
-  try{const body=await readBody(req),given=Buffer.from(String(body.password||"")),expected=Buffer.from(PASSWORD),ok=!!PASSWORD&&given.length===expected.length&&crypto.timingSafeEqual(given,expected);
-   if(!ok){s.count++;if(s.count>=6){s.count=0;s.until=Date.now()+600000;}loginAttempts.set(ip,s);return send(res,401,{error:"Şifre hatalı."});}
-   loginAttempts.delete(ip);return send(res,200,{ok:true},"application/json; charset=utf-8",{"Set-Cookie":cookie(makeSession(),SESSION_MS/1000)});
-  }catch{return send(res,400,{error:"Geçersiz istek."});}
- }
- if(req.method==="POST"&&url.pathname==="/api/logout"){if(!sameOrigin(req))return send(res,403,{error:"İstek kaynağı doğrulanamadı."});return send(res,200,{ok:true},"application/json; charset=utf-8",{"Set-Cookie":cookie("",0)});}
+ if(req.method==="GET"&&url.pathname==="/health")return send(res,200,{ok:true,whatsapp:wa.state});
+ if(req.method==="POST"&&url.pathname==="/api/login"){if(!same(req))return send(res,403,{error:"Kaynak doğrulanamadı"});const ip=req.socket.remoteAddress||"unknown";global.attempts??=new Map();let a=global.attempts.get(ip)||{n:0,until:0};if(a.until>Date.now())return send(res,429,{error:"Çok fazla deneme. Bekleyin."});try{const b=await body(req),p=Buffer.from(String(b.password||"")),q=Buffer.from(PASSWORD),ok=!!PASSWORD&&p.length===q.length&&crypto.timingSafeEqual(p,q);if(!ok){a.n++;if(a.n>=6){a.n=0;a.until=Date.now()+600000}global.attempts.set(ip,a);return send(res,401,{error:"Şifre hatalı"})}global.attempts.delete(ip);return send(res,200,{ok:true},"application/json; charset=utf-8",{"Set-Cookie":cookie(session(),SESSION_MS/1000)})}catch{return send(res,400,{error:"Geçersiz istek"})}}
+ if(req.method==="POST"&&url.pathname==="/api/logout"){if(!same(req))return send(res,403,{error:"Kaynak doğrulanamadı"});return send(res,200,{ok:true},"application/json; charset=utf-8",{"Set-Cookie":cookie("",0)})}
  if(url.pathname.startsWith("/api/")){
-  if(authRequired(req,res))return;
-  if(req.method==="GET"&&url.pathname==="/api/status")return send(res,200,{whatsappConnected:false,autoCollection:false,mode:"manual",totalLinks:links.length});
+  if(auth(req,res))return;
+  if(req.method==="GET"&&url.pathname==="/api/status")return send(res,200,{whatsappConnected:wa.state==="connected",state:wa.state,error:wa.error,autoCollection:wa.state==="connected"&&selectedGroups.length>0,selectedCount:selectedGroups.length,totalLinks:links.length});
+  if(req.method==="GET"&&url.pathname==="/api/whatsapp/qr")return send(res,200,{state:wa.state,qr:wa.qr,error:wa.error});
+  if(req.method==="POST"&&url.pathname==="/api/whatsapp/connect"){if(!same(req))return send(res,403,{error:"Kaynak doğrulanamadı"});startWhatsApp();return send(res,202,{ok:true,state:wa.state})}
+  if(req.method==="POST"&&url.pathname==="/api/whatsapp/disconnect"){if(!same(req))return send(res,403,{error:"Kaynak doğrulanamadı"});stopWhatsApp();return send(res,200,{ok:true})}
+  if(req.method==="GET"&&url.pathname==="/api/groups")return send(res,200,wa.groups.map(g=>({...g,selected:selectedGroups.includes(g.id)})));
+  if(req.method==="POST"&&url.pathname==="/api/groups/select"){if(!same(req))return send(res,403,{error:"Kaynak doğrulanamadı"});try{const b=await body(req),ids=Array.isArray(b.ids)?b.ids:[];const known=new Set(wa.groups.map(g=>g.id));if(ids.some(id=>!known.has(id)))return send(res,400,{error:"Bilinmeyen grup"});selectedGroups=[...new Set(ids)];saveConfig();return send(res,200,{ok:true,selectedGroups})}catch{return send(res,400,{error:"Geçersiz istek"})}}
   if(req.method==="GET"&&url.pathname==="/api/links")return send(res,200,links.slice().sort((a,b)=>b.addedAt.localeCompare(a.addedAt)));
-  if(req.method==="POST"&&url.pathname==="/api/links"){
-   if(!sameOrigin(req))return send(res,403,{error:"İstek kaynağı doğrulanamadı."});
-   try{const b=await readBody(req),u=cleanUrl(b.url),old=links.find(x=>x.url===u);if(old)return send(res,200,{...old,duplicate:true});
-    const item={id:crypto.randomUUID(),url:u,note:String(b.note||"").slice(0,300),sourceGroup:String(b.sourceGroup||"").slice(0,120),addedAt:new Date().toISOString()};links.push(item);saveData();return send(res,201,item);
-   }catch(e){return send(res,e.message==="too_large"?413:400,{error:e.message==="invalid_url"?"Geçerli bir http/https bağlantısı girin.":"Geçersiz istek."});}
-  }
-  const del=url.pathname.match(/^\/api\/links\/([a-f0-9-]+)$/i);
-  if(req.method==="DELETE"&&del){if(!sameOrigin(req))return send(res,403,{error:"İstek kaynağı doğrulanamadı."});const n=links.length;links=links.filter(x=>x.id!==del[1]);if(n!==links.length)saveData();return send(res,n===links.length?404:200,{ok:n!==links.length});}
-  return send(res,404,{error:"Bulunamadı."});
+  if(req.method==="POST"&&url.pathname==="/api/links"){if(!same(req))return send(res,403,{error:"Kaynak doğrulanamadı"});try{const b=await body(req),u=cleanUrl(b.url),old=links.find(x=>x.url===u);if(old)return send(res,200,{...old,duplicate:true});const item={id:crypto.randomUUID(),url:u,note:String(b.note||"").slice(0,300),sourceGroup:String(b.sourceGroup||"").slice(0,120),addedAt:new Date().toISOString(),method:"manual"};links.push(item);saveLinks();return send(res,201,item)}catch(e){return send(res,e.message==="too_large"?413:400,{error:"Geçerli http/https URL girin"})}}
+  if(req.method==="GET"&&url.pathname==="/api/export")return send(res,200,{exportedAt:new Date().toISOString(),links},"application/json; charset=utf-8",{"Content-Disposition":"attachment; filename=link-arsivi.json"});
+  const del=url.pathname.match(/^\/api\/links\/([a-f0-9-]+)$/i);if(req.method==="DELETE"&&del){if(!same(req))return send(res,403,{error:"Kaynak doğrulanamadı"});const n=links.length;links=links.filter(x=>x.id!==del[1]);if(n!==links.length)saveLinks();return send(res,n===links.length?404:200,{ok:n!==links.length})}
+  return send(res,404,{error:"Bulunamadı"});
  }
- if(req.method!=="GET"&&req.method!=="HEAD")return send(res,405,{error:"Method not allowed."});
- let pathname;try{pathname=decodeURIComponent(url.pathname);}catch{return send(res,400,"Bad request","text/plain");}
- const file=path.resolve(PUBLIC,pathname==="/ "||pathname==="/"? "index.html":pathname.replace(/^\/+/,""));
- if(!file.startsWith(PUBLIC+path.sep))return send(res,403,"Forbidden","text/plain");
- fs.readFile(file,(err,data)=>{if(err)return send(res,404,"Not found","text/plain");const ext=path.extname(file),types={".html":"text/html; charset=utf-8",".js":"text/javascript; charset=utf-8",".css":"text/css; charset=utf-8",".svg":"image/svg+xml",".png":"image/png",".ico":"image/x-icon"};res.writeHead(200,{"Content-Type":types[ext]||"application/octet-stream","Cache-Control":ext===".html"?"no-store":"public, max-age=3600","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY"});res.end(req.method==="HEAD"?undefined:data);});
-}).listen(PORT,"0.0.0.0",()=>console.log("Link panel listening on "+PORT));
+ if(req.method!=="GET"&&req.method!=="HEAD")return send(res,405,{error:"Method not allowed"});
+ let p;try{p=decodeURIComponent(url.pathname)}catch{return send(res,400,"Bad request","text/plain")}
+ const file=path.resolve(PUBLIC,p==="/"?"index.html":p.replace(/^\/+ /,""));if(!file.startsWith(PUBLIC+path.sep))return send(res,403,"Forbidden","text/plain");
+ fs.readFile(file,(e,data)=>{if(e)return send(res,404,"Not found","text/plain");const ext=path.extname(file),types={".html":"text/html; charset=utf-8",".js":"text/javascript; charset=utf-8",".css":"text/css; charset=utf-8",".svg":"image/svg+xml"};res.writeHead(200,{"Content-Type":types[ext]||"application/octet-stream","Cache-Control":ext===".html"?"no-store":"public, max-age=3600","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY"});res.end(req.method==="HEAD"?undefined:data)});
+}).listen(PORT,"0.0.0.0",()=>{console.log("Link panel listening on "+PORT);startWhatsApp()});
