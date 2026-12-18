@@ -51,6 +51,7 @@ function start({http,fs,path,crypto,DATA_DIR,PASSWORD}){
   });
   all.sort((a,b)=>b.bytes-a.bytes);
   const result={mode:"diag-readonly",generatedAt:new Date().toISOString(),readOnly:true,root,disk,importantFiles:items,authBackups:backups,topFiles:all.slice(0,maxFiles),scannedFiles:all.length,scanCapped:all.length>5000};
+  console.log("DIAG_REPORT "+JSON.stringify({generatedAt:result.generatedAt,disk:result.disk,importantFiles:result.importantFiles,authBackups:result.authBackups,topFiles:result.topFiles,scannedFiles:result.scannedFiles,scanCapped:result.scanCapped}));
   res.writeHead(200,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY"});
   res.end(JSON.stringify(result,null,2));
  });
