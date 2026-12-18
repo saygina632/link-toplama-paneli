@@ -20,6 +20,18 @@ function cleanUrl(v){const u=new URL(String(v||""));if(!["https:","http:"].inclu
 function auth(req,res){if(valid(req))return false;send(res,401,{error:"Oturum gerekli."});return true}
 function inviteLinks(text){const found=String(text||"").match(/https?:\/\/(?:chat\.whatsapp\.com|whatsapp\.com)\/[^\s<>()"'\]]+/gi)||[];return [...new Set(found.map(x=>x.replace(/[.,!?;]+$/,""))) ]}
 function messageText(m){const c=m.message||{};return c.conversation||c.extendedTextMessage?.text||c.imageMessage?.caption||c.videoMessage?.caption||c.documentMessage?.caption||""}
+async function refreshGroupList(sock){
+ const gs=await sock.groupFetchAllParticipating(),entries=Object.entries(gs||{});
+ const rows=entries.map(([id,g])=>({id,name:String(g.subject||"").trim(),participants:g.participants?.length||0}));
+ for(let i=0;i<rows.length;i+=5){
+  await Promise.all(rows.slice(i,i+5).map(async row=>{
+   if(row.name)return;
+   try{const meta=await sock.groupMetadata(row.id);row.name=String(meta?.subject||"").trim();if(meta?.participants?.length)row.participants=meta.participants.length}catch{}
+   if(!row.name)row.name="Grup adı alınamadı";
+  }));
+ }
+ wa.groups=rows.sort((a,b)=>a.name.localeCompare(b.name,"tr"));
+}
 async function startWhatsApp(){
  if(wa.starting||wa.socket)return;wa.starting=true;wa.state="connecting";wa.error=null;
  try{
@@ -29,10 +41,10 @@ async function startWhatsApp(){
   sock.ev.on("creds.update",saveCreds);
   sock.ev.on("connection.update",async u=>{
    if(u.qr){try{const QR=await import("qrcode");wa.qr=await (QR.default||QR).toDataURL(u.qr);wa.state="qr"}catch(e){wa.error="QR üretilemedi: "+e.message}}
-   if(u.connection==="open"){wa.state="connected";wa.qr=null;wa.error=null;try{const gs=await sock.groupFetchAllParticipating();wa.groups=Object.entries(gs||{}).map(([id,g])=>({id,name:g.subject||id,participants:g.participants?.length||0})).sort((a,b)=>a.name.localeCompare(b.name,"tr"))}catch(e){wa.error="Grup listesi alınamadı: "+e.message}}
+   if(u.connection==="open"){wa.state="connected";wa.qr=null;wa.error=null;try{await refreshGroupList(sock)}catch(e){wa.error="Grup listesi alınamadı: "+e.message}}
    if(u.connection==="close"){wa.socket=null;wa.qr=null;wa.state="disconnected";const code=u.lastDisconnect?.error?.output?.statusCode;if(code===baileys.DisconnectReason?.loggedOut){wa.state="logged_out";wa.error="WhatsApp oturumu kapatılmış. Yeniden QR eşleştirmesi gerekli."}else{clearTimeout(wa.retry);wa.retry=setTimeout(()=>startWhatsApp(),5000)}}
   });
-  sock.ev.on("groups.update",async()=>{try{const gs=await sock.groupFetchAllParticipating();wa.groups=Object.entries(gs||{}).map(([id,g])=>({id,name:g.subject||id,participants:g.participants?.length||0})).sort((a,b)=>a.name.localeCompare(b.name,"tr"))}catch{}});
+  sock.ev.on("groups.update",async()=>{try{await refreshGroupList(sock)}catch{}});
   sock.ev.on("messages.upsert",async({messages,type})=>{
    if(type!=="notify")return;
    for(const m of messages||[]){const jid=m.key?.remoteJid;if(!jid||!jid.endsWith("@g.us")||m.key?.fromMe||!selectedGroups.includes(jid))continue;
