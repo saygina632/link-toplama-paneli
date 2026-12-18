@@ -50,7 +50,7 @@ async function startWhatsApp(){
    console.log("WhatsApp oturum önbelleği sıfırlandı; bağlantı arşivi ve grup seçimleri korundu.");
   }
   const {state,saveCreds}=await baileys.useMultiFileAuthState(AUTH_DIR);wa.saveCreds=saveCreds;
-  const sock=makeSocket({auth:state,printQRInTerminal:false,browser:["Link Toplama Paneli","Chrome","1.0.0"],syncFullHistory:true,markOnlineOnConnect:false});wa.socket=sock;
+  const sock=makeSocket({auth:state,printQRInTerminal:false,browser:["Link Toplama Paneli","Chrome","1.0.0"],syncFullHistory:false,markOnlineOnConnect:false});wa.socket=sock;
   sock.ev.on("creds.update",saveCreds);
   sock.ev.on("connection.update",async u=>{
    if(u.qr){try{const QR=await import("qrcode");wa.qr=await (QR.default||QR).toDataURL(u.qr);wa.state="qr"}catch(e){wa.error="QR üretilemedi: "+e.message}}
