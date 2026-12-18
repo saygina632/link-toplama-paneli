@@ -21,19 +21,19 @@ function auth(req,res){if(valid(req))return false;send(res,401,{error:"Oturum ge
 function inviteLinks(text){const found=String(text||"").match(/https?:\/\/(?:chat\.whatsapp\.com|whatsapp\.com)\/[^\s<>()"'\]]+/gi)||[];return [...new Set(found.map(x=>x.replace(/[.,!?;]+$/,""))) ]}
 function messageText(m){const c=m.message||{};return c.conversation||c.extendedTextMessage?.text||c.imageMessage?.caption||c.videoMessage?.caption||c.documentMessage?.caption||""}
 function inviteCode(url){try{const u=new URL(url);if(!["chat.whatsapp.com","www.whatsapp.com","whatsapp.com"].includes(u.hostname.toLowerCase()))return "";const parts=u.pathname.split("/").filter(Boolean);if(parts.length!==1)return "";const code=parts[0];return /^[A-Za-z0-9_-]{10,}$/.test(code)?code:""}catch{return ""}}
-async function isActiveInvite(sock,url){const code=inviteCode(url);if(!code)return false;try{const info=await sock.groupGetInviteInfo(code);return !!info?.id}catch(e){return false}}
+async function isActiveInvite(sock,url){const code=inviteCode(url);if(!code)return false;try{const info=await sock.groupGetInviteInfo(code);return !!info?.id}catch(e){const status=e?.output?.statusCode||e?.statusCode||e?.status;const msg=String(e?.message||"").toLowerCase();if(status===404||status===410||/invite.*(not found|invalid|revoked|expired)|invalid.*invite|gone/.test(msg))return false;console.warn("Invite validation deferred; keeping previous status:",status||msg);return null}}
 async function refreshActiveLinks(sock){
  if(inviteValidationRunning||wa.socket!==sock||wa.state!=="connected")return;
  inviteValidationRunning=true;
  try{
-  const active=new Set();
+  const active=new Set(activeLinkIds);
   for(let i=0;i<links.length;i+=3){
    if(wa.socket!==sock||wa.state!=="connected")break;
    const batch=links.slice(i,i+3);
-   const results=await Promise.all(batch.map(async item=>({id:item.id,ok:await isActiveInvite(sock,item.url)})));
-   for(const r of results)if(r.ok)active.add(r.id);
+   const results=await Promise.all(batch.map(async item=>({id:item.id,status:await isActiveInvite(sock,item.url)})));
+   for(const r of results){if(r.status===true)active.add(r.id);else if(r.status===false)active.delete(r.id)}
   }
-  if(wa.socket===sock){activeLinkIds=active;console.log("Invite link verification:",activeLinkIds.size,"active of",links.length,"archived")}
+  if(wa.socket===sock){activeLinkIds=active;console.log("Invite link verification:",activeLinkIds.size,"active or retained of",links.length,"archived")}
  }finally{inviteValidationRunning=false}
 }
 let groupRefreshRunning=false,groupRefreshTimer=null;
@@ -101,7 +101,7 @@ async function startWhatsApp(){
      try{
       const u=cleanUrl(raw);if(links.some(x=>x.url===u))continue;
       // Arşive yalnızca WhatsApp'ın aktif davet bilgisi döndürdüğü bağlantılar alınır.
-      if(!await isActiveInvite(sock,u))continue;
+      if(await isActiveInvite(sock,u)!==true)continue;
       if(links.some(x=>x.url===u))continue;
       const group=wa.groups.find(g=>g.id===jid),id=crypto.randomUUID();
       links.push({id,url:u,note:"",sourceGroup:group?.name||jid,sourceJid:jid,addedAt:new Date().toISOString(),method:source==="history"?"history":"automatic"});
@@ -139,7 +139,7 @@ if(process.env.DIAG_ONLY==="1"){
   if(req.method==="POST"&&url.pathname==="/api/groups/refresh"){if(!same(req))return send(res,403,{error:"Kaynak doğrulanamadı"});if(wa.state!=="connected"||!wa.socket)return send(res,409,{error:"WhatsApp bağlı değil"});try{await refreshGroupList(wa.socket);return send(res,200,{ok:true,total:wa.groups.length,named:wa.groups.filter(g=>g.name!=="Grup adı alınamadı").length})}catch(e){return send(res,500,{error:"Grup listesi yenilenemedi"})}}
   if(req.method==="POST"&&url.pathname==="/api/groups/select"){if(!same(req))return send(res,403,{error:"Kaynak doğrulanamadı"});try{const b=await body(req),ids=Array.isArray(b.ids)?b.ids:[];const known=new Set(wa.groups.map(g=>g.id));if(ids.some(id=>!known.has(id)))return send(res,400,{error:"Bilinmeyen grup"});selectedGroups=[...new Set(ids)];saveConfig();return send(res,200,{ok:true,selectedGroups})}catch{return send(res,400,{error:"Geçersiz istek"})}}
   if(req.method==="GET"&&url.pathname==="/api/links")return send(res,200,links.filter(x=>activeLinkIds.has(x.id)).slice().sort((a,b)=>b.addedAt.localeCompare(a.addedAt)));
-  if(req.method==="POST"&&url.pathname==="/api/links"){if(!same(req))return send(res,403,{error:"Kaynak doğrulanamadı"});try{const b=await body(req),u=cleanUrl(b.url);if(wa.state!=="connected"||!wa.socket)return send(res,503,{error:"Aktif bağlantı doğrulaması için WhatsApp bağlı olmalı"});if(!await isActiveInvite(wa.socket,u))return send(res,400,{error:"Bu WhatsApp davet bağlantısı aktif değil"});const old=links.find(x=>x.url===u);if(old){activeLinkIds.add(old.id);return send(res,200,{...old,duplicate:true})}const id=crypto.randomUUID(),item={id,url:u,note:String(b.note||"").slice(0,300),sourceGroup:String(b.sourceGroup||"").slice(0,120),addedAt:new Date().toISOString(),method:"manual"};links.push(item);activeLinkIds.add(id);saveLinks();return send(res,201,item)}catch(e){return send(res,e.message==="too_large"?413:400,{error:"Geçerli aktif WhatsApp davet bağlantısı girin"})}}
+  if(req.method==="POST"&&url.pathname==="/api/links"){if(!same(req))return send(res,403,{error:"Kaynak doğrulanamadı"});try{const b=await body(req),u=cleanUrl(b.url);if(wa.state!=="connected"||!wa.socket)return send(res,503,{error:"Aktif bağlantı doğrulaması için WhatsApp bağlı olmalı"});if(await isActiveInvite(wa.socket,u)!==true)return send(res,400,{error:"Bu WhatsApp davet bağlantısı şu an doğrulanamadı veya aktif değil"});const old=links.find(x=>x.url===u);if(old){activeLinkIds.add(old.id);return send(res,200,{...old,duplicate:true})}const id=crypto.randomUUID(),item={id,url:u,note:String(b.note||"").slice(0,300),sourceGroup:String(b.sourceGroup||"").slice(0,120),addedAt:new Date().toISOString(),method:"manual"};links.push(item);activeLinkIds.add(id);saveLinks();return send(res,201,item)}catch(e){return send(res,e.message==="too_large"?413:400,{error:"Geçerli aktif WhatsApp davet bağlantısı girin"})}}
   if(req.method==="GET"&&url.pathname==="/api/export")return send(res,200,{exportedAt:new Date().toISOString(),links:links.filter(x=>activeLinkIds.has(x.id))},"application/json; charset=utf-8",{"Content-Disposition":"attachment; filename=link-arsivi.json"});
   const del=url.pathname.match(/^\/api\/links\/([a-f0-9-]+)$/i);if(req.method==="DELETE"&&del){if(!same(req))return send(res,403,{error:"Kaynak doğrulanamadı"});const n=links.length;links=links.filter(x=>x.id!==del[1]);if(n!==links.length)saveLinks();return send(res,n===links.length?404:200,{ok:n!==links.length})}
   return send(res,404,{error:"Bulunamadı"});
