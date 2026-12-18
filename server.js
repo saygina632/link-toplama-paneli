@@ -78,16 +78,7 @@ async function startWhatsApp(){
  if(wa.starting||wa.socket)return;wa.starting=true;wa.state="connecting";wa.error=null;
  try{
   const baileys=await import("baileys"),makeSocket=baileys.default||baileys.makeWASocket;
-  if(process.env.RESET_WA_AUTH_ONCE==="1"&&!fs.existsSync(path.join(DATA_DIR,".wa-auth-reset-v3"))){
-   if(fs.existsSync(AUTH_DIR)){
-    const backup=path.join(DATA_DIR,"whatsapp-auth-backup-"+Date.now());
-    fs.cpSync(AUTH_DIR,backup,{recursive:true});
-    console.log("Eski WhatsApp eşleştirme dosyaları yedeklendi:",backup);
-   }
-   fs.rmSync(AUTH_DIR,{recursive:true,force:true});
-   fs.writeFileSync(path.join(DATA_DIR,".wa-auth-reset-v3"),new Date().toISOString(),{mode:0o600});
-   console.log("Yalnızca panel eşleştirme oturumu yenilendi; WhatsApp sohbetleri, link arşivi ve grup seçimleri korunuyor.");
-  }
+  // Safety: never reset or delete WhatsApp auth state during startup.
   const {state,saveCreds}=await baileys.useMultiFileAuthState(AUTH_DIR);wa.saveCreds=saveCreds;
   const browser=baileys.Browsers?.macOS?baileys.Browsers.macOS("Desktop"):["Mac OS","Chrome","10.15.7"];
   const sock=makeSocket({auth:state,printQRInTerminal:false,browser,syncFullHistory:true,markOnlineOnConnect:false});wa.socket=sock;
@@ -128,8 +119,11 @@ async function startWhatsApp(){
  finally{wa.starting=false}
 }
 function stopWhatsApp(){clearTimeout(wa.retry);if(wa.socket){try{wa.socket.end(undefined)}catch{}wa.socket=null}wa.state="disconnected";wa.qr=null}
-load();
-http.createServer(async(req,res)=>{
+if(process.env.DIAG_ONLY==="1"){
+ require("./diag").start({http,fs,path,crypto,DATA_DIR,PASSWORD});
+}else{
+ load();
+ http.createServer(async(req,res)=>{
  const url=new URL(req.url,"http://localhost");
  if(req.method==="GET"&&url.pathname==="/health")return send(res,200,{ok:true,whatsapp:wa.state});
  if(req.method==="POST"&&url.pathname==="/api/login"){if(!same(req))return send(res,403,{error:"Kaynak doğrulanamadı"});const ip=req.socket.remoteAddress||"unknown";global.attempts??=new Map();let a=global.attempts.get(ip)||{n:0,until:0};if(a.until>Date.now())return send(res,429,{error:"Çok fazla deneme. Bekleyin."});try{const b=await body(req),p=Buffer.from(String(b.password||"")),q=Buffer.from(PASSWORD),ok=!!PASSWORD&&p.length===q.length&&crypto.timingSafeEqual(p,q);if(!ok){a.n++;if(a.n>=6){a.n=0;a.until=Date.now()+600000}global.attempts.set(ip,a);return send(res,401,{error:"Şifre hatalı"})}global.attempts.delete(ip);return send(res,200,{ok:true},"application/json; charset=utf-8",{"Set-Cookie":cookie(session(),SESSION_MS/1000)})}catch{return send(res,400,{error:"Geçersiz istek"})}}
@@ -154,3 +148,4 @@ http.createServer(async(req,res)=>{
  const file=path.resolve(PUBLIC,p==="/"?"index.html":p.replace(/^\/+/, ""));if(!file.startsWith(PUBLIC+path.sep))return send(res,403,"Forbidden","text/plain");
  fs.readFile(file,(e,data)=>{if(e)return send(res,404,"Not found","text/plain");const ext=path.extname(file),types={".html":"text/html; charset=utf-8",".js":"text/javascript; charset=utf-8",".css":"text/css; charset=utf-8",".svg":"image/svg+xml"};res.writeHead(200,{"Content-Type":types[ext]||"application/octet-stream","Cache-Control":ext===".html"?"no-store":"public, max-age=3600","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY"});res.end(req.method==="HEAD"?undefined:data)});
 }).listen(PORT,"0.0.0.0",()=>{console.log("Link panel listening on "+PORT);startWhatsApp()});
+}

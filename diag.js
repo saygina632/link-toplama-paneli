@@ -1,0 +1,56 @@
+
+"use strict";
+function start({http,fs,path,crypto,DATA_DIR,PASSWORD}){
+ const port=Number(process.env.PORT||8080);
+ const maxFiles=25;
+ const safe=(p)=>p.replace(/\\/g,"/");
+ function auth(req,res){
+  const supplied=String(req.headers["x-panel-password"]||"");
+  const a=Buffer.from(supplied),b=Buffer.from(PASSWORD||"");
+  if(!b.length||a.length!==b.length||!crypto.timingSafeEqual(a,b)){
+   res.writeHead(401,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","WWW-Authenticate":"PanelPassword"});
+   res.end(JSON.stringify({error:"Unauthorized"}));return false;
+  }
+  return true;
+ }
+ function statEntry(p){
+  try{const s=fs.statSync(p);return {path:safe(p),type:s.isDirectory()?"directory":"file",bytes:s.size,modified:s.mtime.toISOString()}}catch(e){return {path:safe(p),error:e.code||"stat_failed"}}
+ }
+ function walk(dir,out,depth){
+  if(depth>5||out.length>5000)return;
+  let names;try{names=fs.readdirSync(dir)}catch{return}
+  for(const name of names){
+   const p=path.join(dir,name);let st;try{st=fs.lstatSync(p)}catch{continue}
+   if(st.isSymbolicLink())continue;
+   if(st.isDirectory()){walk(p,out,depth+1);continue}
+   out.push({path:safe(p),bytes:st.size});
+   if(out.length>5000)return;
+  }
+ }
+ const server=http.createServer((req,res)=>{
+  if(req.method!=="GET"&&req.method!=="HEAD"){res.writeHead(405,{"Allow":"GET, HEAD","Cache-Control":"no-store"});return res.end()}
+  if(req.url!=="/diag"&&req.url!=="/health"){res.writeHead(404,{"Cache-Control":"no-store"});return res.end()}
+  if(req.url==="/health"){res.writeHead(200,{"Content-Type":"application/json"});return res.end(JSON.stringify({ok:true,mode:"diag-readonly"}))}
+  if(!auth(req,res))return;
+  const root=statEntry(DATA_DIR),items=[];
+  let disk=null;
+  try{const s=fs.statfsSync(DATA_DIR);disk={blockSize:s.bsize,totalBytes:s.blocks*s.bsize,freeBytes:s.bfree*s.bsize,availableBytes:s.bavail*s.bsize,totalInodes:s.files,freeInodes:s.ffree,availableInodes:s.favail}}catch(e){disk={error:e.code||"statfs_failed"}}
+  for(const name of ["whatsapp-auth","links.json","panel-config.json"]){
+   const p=path.join(DATA_DIR,name);
+   try{const s=fs.lstatSync(p);items.push({name,type:s.isDirectory()?"directory":"file",bytes:s.isDirectory()?null:s.size})}catch(e){items.push({name,present:false,error:e.code||"not_found"})}
+  }
+  let names=[];try{names=fs.readdirSync(DATA_DIR)}catch{}
+  const all=[];walk(DATA_DIR,all,0);
+  const backups=names.filter(n=>n.startsWith("whatsapp-auth-backup-")).map(n=>{
+   const p=path.join(DATA_DIR,n),prefix=safe(p)+"/";
+   const files=all.filter(x=>x.path.startsWith(prefix));
+   return {...statEntry(p),bytes:files.reduce((sum,x)=>sum+x.bytes,0),fileCount:files.length};
+  });
+  all.sort((a,b)=>b.bytes-a.bytes);
+  const result={mode:"diag-readonly",generatedAt:new Date().toISOString(),readOnly:true,root,disk,importantFiles:items,authBackups:backups,topFiles:all.slice(0,maxFiles),scannedFiles:all.length,scanCapped:all.length>5000};
+  res.writeHead(200,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY"});
+  res.end(JSON.stringify(result,null,2));
+ });
+ server.listen(port,"0.0.0.0",()=>console.log("Read-only diagnostics listening on "+port));
+}
+module.exports={start};
