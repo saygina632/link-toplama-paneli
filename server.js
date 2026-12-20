@@ -57,14 +57,14 @@ async function refreshGroupList(sock){
   // Eksik adları WhatsApp grup metadata servisinden küçük partilerle tamamla.
   // WhatsApp rate-limits metadata lookups. Resolve only two missing names
   // per refresh cycle; the scheduled refresh retries the remaining groups.
-  const missingRows=rows.filter(row=>!usableGroupName(row.name)).slice(0,2);
+  const missingRows=rows.filter(row=>!usableGroupName(row.name)).slice(0,8);
   for(const row of missingRows){
    try{
     const meta=await sock.groupMetadata(row.id);
     row.name=usableGroupName(meta?.subject||meta?.name)||usableGroupName(row.name);
     if(meta?.participants?.length)row.participants=meta.participants.length;
    }catch(e){console.warn("Group metadata deferred",row.id,e?.message||String(e))}
-   await new Promise(resolve=>setTimeout(resolve,5000));
+   await new Promise(resolve=>setTimeout(resolve,2000));
   }
   wa.groups=rows.map(g=>({...g,name:g.name||"Grup adı alınamadı"})).sort((a,b)=>a.name.localeCompare(b.name,"tr"));
   const missing=rows.filter(g=>!usableGroupName(g.name)).length;
