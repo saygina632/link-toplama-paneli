@@ -116,10 +116,12 @@ async function startWhatsApp(){
       // Arşive yalnızca WhatsApp'ın aktif davet bilgisi döndürdüğü bağlantılar alınır.
       if(links.some(x=>x.url===u))continue;
       const inviteStatus=await isActiveInvite(sock,u);
-      if(inviteStatus===false)continue;
+      // Yeni kayıtlar yalnızca WhatsApp aktif davet bilgisini doğrularsa eklenir.
+      // Geçici hata veya yetki reddi durumunda bağlantı atlanır; bekleyen/geçersiz kayıt oluşturulmaz.
+      if(inviteStatus!==true)continue;
       const group=wa.groups.find(g=>g.id===jid),id=crypto.randomUUID();
-      links.push({id,url:u,note:"",sourceGroup:group?.name||jid,sourceJid:jid,addedAt:new Date().toISOString(),method:source==="history"?"history":"automatic",validationPending:inviteStatus===null});
-      if(inviteStatus===true)activeLinkIds.add(id);
+      links.push({id,url:u,note:"",sourceGroup:group?.name||jid,sourceJid:jid,addedAt:new Date().toISOString(),method:source==="history"?"history":"automatic",validationPending:false});
+      activeLinkIds.add(id);
       changed=true;
      }catch{}
     }
