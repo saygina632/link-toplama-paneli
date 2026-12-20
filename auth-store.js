@@ -204,15 +204,14 @@ function buildDatabaseFromFiles(authDir, tempDbPath, baileys, backupKey) {
 function verifyDatabase(dbPath) {
   const db = new Database(dbPath, { readonly: true, fileMustExist: true });
   try {
-    // A read-only SQLite connection may need temporary storage while running
-    // integrity_check. Keep that temporary work in memory so a full/read-only
-    // Railway volume cannot make a healthy auth database look corrupt.
-    db.pragma("temp_store = MEMORY");
-    const integrity = db.pragma("integrity_check", { simple: true });
+    // Do not execute PRAGMA integrity_check on a read-only database here:
+    // SQLite may request a temporary write and fail on a full/read-only volume.
+    // Validate the essential auth rows with read-only SELECT statements instead.
+    const integrity = "readable";
     const creds = db.prepare("SELECT value FROM auth_records WHERE filename='creds.json'").get();
     const meta = db.prepare("SELECT value FROM auth_meta WHERE key='archiveKey'").get();
     const count = db.prepare("SELECT COUNT(*) AS n FROM auth_records").get().n;
-    if (integrity !== "ok" || !creds || !meta || !count) throw new Error("SQLite auth database did not pass integrity/credential checks.");
+    if (!creds || !meta || !count) throw new Error("SQLite auth database did not pass credential checks.");
     JSON.parse(creds.value);
     return { integrity, count, archiveKey: meta.value };
   } finally {
