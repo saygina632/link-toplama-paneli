@@ -202,20 +202,21 @@ function buildDatabaseFromFiles(authDir, tempDbPath, baileys, backupKey) {
 }
 
 function verifyDatabase(dbPath) {
-  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  // Read only the SQLite header here. Opening SQLite in read-only mode can
+  // trigger journal/temp-file work during schema loading on mounted volumes.
+  // The actual writable open below is the authoritative session check.
+  const fd = fs.openSync(dbPath, "r");
   try {
-    // Do not execute PRAGMA integrity_check on a read-only database here:
-    // SQLite may request a temporary write and fail on a full/read-only volume.
-    // Validate the essential auth rows with read-only SELECT statements instead.
-    const integrity = "readable";
-    const creds = db.prepare("SELECT value FROM auth_records WHERE filename='creds.json'").get();
-    const meta = db.prepare("SELECT value FROM auth_meta WHERE key='archiveKey'").get();
-    const count = db.prepare("SELECT COUNT(*) AS n FROM auth_records").get().n;
-    if (!creds || !meta || !count) throw new Error("SQLite auth database did not pass credential checks.");
-    JSON.parse(creds.value);
-    return { integrity, count, archiveKey: meta.value };
+    const header = Buffer.alloc(16);
+    const read = fs.readSync(fd, header, 0, 16, 0);
+    if (read !== 16 || header.toString("binary") !== "SQLite format 3\\u0000") {
+      throw new Error("WhatsApp auth database has an invalid SQLite header.");
+    }
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size < 100) throw new Error("WhatsApp auth database is unexpectedly small.");
+    return { integrity: "header-readable", count: null, archiveKey: null, bytes: stat.size };
   } finally {
-    db.close();
+    fs.closeSync(fd);
   }
 }
 
@@ -232,13 +233,9 @@ async function useSqliteAuthState({ baileys, DATA_DIR, AUTH_DIR, AUTH_DB }) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 
   if (fs.existsSync(AUTH_DB)) {
-    try { verifyDatabase(AUTH_DB); }
-    catch (error) {
-      if (fs.existsSync(AUTH_DIR)) throw error;
-      const backup = await createOrVerifyArchive(DATA_DIR);
-      try { fs.rmSync(AUTH_DB, { force: true }); await restoreLegacyFromArchive(DATA_DIR, backup.local); }
-      finally { fs.rmSync(backup.local, { force: true }); }
-    }
+    // The existing database is the current session source of truth.
+    // Never replace it with the older initial archive after a verification error.
+    verifyDatabase(AUTH_DB);
   }
 
   if (!fs.existsSync(AUTH_DB)) {
