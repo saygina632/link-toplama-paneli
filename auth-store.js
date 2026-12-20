@@ -202,21 +202,18 @@ function buildDatabaseFromFiles(authDir, tempDbPath, baileys, backupKey) {
 }
 
 function verifyDatabase(dbPath) {
-  // Read only the SQLite header here. Opening SQLite in read-only mode can
-  // trigger journal/temp-file work during schema loading on mounted volumes.
-  // The actual writable open below is the authoritative session check.
-  const fd = fs.openSync(dbPath, "r");
+  // Open the live database normally (not read-only) and validate its auth
+  // records using SELECT only. No integrity_check PRAGMA or temp writes.
+  const db = new Database(dbPath, { fileMustExist: true });
   try {
-    const header = Buffer.alloc(16);
-    const read = fs.readSync(fd, header, 0, 16, 0);
-    if (read !== 16 || header.toString("binary") !== "SQLite format 3\\u0000") {
-      throw new Error("WhatsApp auth database has an invalid SQLite header.");
-    }
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile() || stat.size < 100) throw new Error("WhatsApp auth database is unexpectedly small.");
-    return { integrity: "header-readable", count: null, archiveKey: null, bytes: stat.size };
+    const creds = db.prepare("SELECT value FROM auth_records WHERE filename='creds.json'").get();
+    const meta = db.prepare("SELECT value FROM auth_meta WHERE key='archiveKey'").get();
+    const count = db.prepare("SELECT COUNT(*) AS n FROM auth_records").get().n;
+    if (!creds || !meta || !count) throw new Error("SQLite auth database did not pass credential checks.");
+    JSON.parse(creds.value);
+    return { integrity: "readable", count, archiveKey: meta.value };
   } finally {
-    fs.closeSync(fd);
+    db.close();
   }
 }
 
