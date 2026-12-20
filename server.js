@@ -41,10 +41,10 @@ async function refreshActiveLinks(sock){
   if(wa.socket===sock)console.log("Invite link verification complete:",activeLinkIds.size,"confirmed active of",links.length,"archived");
  }finally{inviteValidationRunning=false}
 }
-let groupRefreshRunning=false,groupRefreshTimer=null,inviteRefreshTimer=null;
+let groupRefreshRunning=false,groupRefreshAgain=false,groupRefreshTimer=null,groupEventTimer=null,inviteRefreshTimer=null;
 function usableGroupName(value){const name=String(value||"").trim();const key=name.toLocaleLowerCase("tr-TR").replace(/[.!?…]+$/g,"").replace(/\s+/g," ");return name&&!["isimsiz grup","unnamed group","unknown group","grup adı alınamadı","grup bulunamadı","unknown","group","grup"].includes(key)?name:""}
 async function refreshGroupList(sock){
- if(groupRefreshRunning)return;
+ if(groupRefreshRunning){groupRefreshAgain=true;return}
  groupRefreshRunning=true;
  try{
   const gs=await sock.groupFetchAllParticipating(),entries=Object.entries(gs||{});
@@ -54,10 +54,8 @@ async function refreshGroupList(sock){
    const name=usableGroupName(g.subject||g.name)||usableGroupName(old?.name);
    return {id,name,participants:g.participants?.length||old?.participants||0};
   });
-  // Eksik adları WhatsApp grup metadata servisinden küçük partilerle tamamla.
-  // WhatsApp rate-limits metadata lookups. Resolve only two missing names
-  // per refresh cycle; the scheduled refresh retries the remaining groups.
-  const missingRows=rows.filter(row=>!usableGroupName(row.name)).slice(0,8);
+  // Eksik grup adlarını kontrollü partiler halinde tekrar sorgula.
+  const missingRows=rows.filter(row=>!usableGroupName(row.name)).slice(0,12);
   for(const row of missingRows){
    try{
     const meta=await sock.groupMetadata(row.id);
@@ -70,7 +68,14 @@ async function refreshGroupList(sock){
   atomic(GROUPS_FILE,wa.groups);
   const missing=rows.filter(g=>!usableGroupName(g.name)).length;
   console.log("Group list refreshed:",rows.length,"groups;",rows.length-missing,"named;",missing,"unnamed");
- }finally{groupRefreshRunning=false}
+ }finally{
+  groupRefreshRunning=false;
+  if(groupRefreshAgain&&wa.socket===sock&&wa.state==="connected"){
+   groupRefreshAgain=false;
+   clearTimeout(groupEventTimer);
+   groupEventTimer=setTimeout(()=>{void refreshGroupList(sock).catch(e=>console.warn("Queued group refresh failed",e?.message||String(e)))},1200);
+  }
+ }
 }
 function scheduleInviteRefresh(sock,delay=5*60*1000){
  clearTimeout(inviteRefreshTimer);
@@ -101,10 +106,18 @@ async function startWhatsApp(){
   sock.ev.on("connection.update",async u=>{
    if(u.qr){try{const QR=await import("qrcode");wa.qr=await (QR.default||QR).toDataURL(u.qr);wa.state="qr"}catch(e){wa.error="QR üretilemedi: "+e.message}}
    if(u.connection==="open"){wa.state="connected";wa.qr=null;wa.error=null;try{await refreshGroupList(sock);await refreshActiveLinks(sock);scheduleInviteRefresh(sock);scheduleGroupRefresh(sock,30000)}catch(e){wa.error="Grup listesi alınamadı: "+e.message}}
-   if(u.connection==="close"){clearTimeout(groupRefreshTimer);clearTimeout(inviteRefreshTimer);wa.socket=null;wa.qr=null;wa.state="disconnected";const code=u.lastDisconnect?.error?.output?.statusCode;if(code===baileys.DisconnectReason?.loggedOut){wa.state="logged_out";wa.error="WhatsApp oturumu kapatılmış. Yeniden QR eşleştirmesi gerekli."}else{clearTimeout(wa.retry);wa.retry=setTimeout(()=>startWhatsApp(),5000)}}
+   if(u.connection==="close"){clearTimeout(groupRefreshTimer);clearTimeout(groupEventTimer);clearTimeout(inviteRefreshTimer);wa.socket=null;wa.qr=null;wa.state="disconnected";const code=u.lastDisconnect?.error?.output?.statusCode;if(code===baileys.DisconnectReason?.loggedOut){wa.state="logged_out";wa.error="WhatsApp oturumu kapatılmış. Yeniden QR eşleştirmesi gerekli."}else{clearTimeout(wa.retry);wa.retry=setTimeout(()=>startWhatsApp(),5000)}}
   });
-  sock.ev.on("groups.upsert",async()=>{try{await refreshGroupList(sock)}catch(e){console.warn("Group upsert refresh failed",e?.message||String(e))}});
-  sock.ev.on("groups.update",async()=>{try{await refreshGroupList(sock)}catch(e){console.warn("Group update refresh failed",e?.message||String(e))}});
+  const queueGroupRefresh=(eventName)=>{
+   if(wa.socket!==sock||wa.state!=="connected")return;
+   clearTimeout(groupEventTimer);
+   groupEventTimer=setTimeout(()=>{
+    void refreshGroupList(sock).catch(e=>console.warn(eventName+" refresh failed",e?.message||String(e)));
+   },1200);
+  };
+  sock.ev.on("groups.upsert",()=>queueGroupRefresh("Group upsert"));
+  sock.ev.on("groups.update",()=>queueGroupRefresh("Group update"));
+  sock.ev.on("group-participants.update",()=>queueGroupRefresh("Group membership"));
   const collectMessages=async(messages,source)=>{
    let changed=false;
    for(const m of messages||[]){
