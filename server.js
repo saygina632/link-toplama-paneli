@@ -1,13 +1,13 @@
 "use strict";
 const http=require("http"),fs=require("fs"),path=require("path"),crypto=require("crypto");
 const PORT=Number(process.env.PORT||8080),PUBLIC=path.join(__dirname,"public");
-const DATA_DIR=process.env.RAILWAY_VOLUME_MOUNT_PATH||"/data",DATA_FILE=path.join(DATA_DIR,"links.json"),CFG_FILE=path.join(DATA_DIR,"panel-config.json"),STATUS_FILE=path.join(DATA_DIR,"link-status.json"),AUTH_DIR=path.join(DATA_DIR,"whatsapp-auth"),AUTH_DB=path.join(DATA_DIR,"whatsapp-auth.sqlite");
+const DATA_DIR=process.env.RAILWAY_VOLUME_MOUNT_PATH||"/data",DATA_FILE=path.join(DATA_DIR,"links.json"),CFG_FILE=path.join(DATA_DIR,"panel-config.json"),STATUS_FILE=path.join(DATA_DIR,"link-status.json"),GROUPS_FILE=path.join(DATA_DIR,"groups-cache.json"),AUTH_DIR=path.join(DATA_DIR,"whatsapp-auth"),AUTH_DB=path.join(DATA_DIR,"whatsapp-auth.sqlite");
 const PASSWORD=process.env.PANEL_PASSWORD||"",SECRET=process.env.SESSION_SECRET||"",SESSION_MS=7*864e5,MAX_BODY=32768;
 let links=[],selectedGroups=[],activeLinkIds=new Set(),inviteValidationRunning=false,wa={state:"disconnected",qr:null,error:null,groups:[],socket:null,starting:false,retry:null,saveCreds:null};
 const mkdir=()=>fs.mkdirSync(DATA_DIR,{recursive:true});
 function readJson(file,fallback){try{return JSON.parse(fs.readFileSync(file,"utf8"))}catch{return fallback}}
 function atomic(file,data){mkdir();const tmp=file+".tmp";fs.writeFileSync(tmp,JSON.stringify(data,null,2),{mode:0o600});fs.renameSync(tmp,file)}
-function load(){mkdir();const d=readJson(DATA_FILE,{links:[]});links=Array.isArray(d.links)?d.links:[];const st=readJson(STATUS_FILE,{active:[]});activeLinkIds=new Set(Array.isArray(st.active)?st.active.filter(id=>links.some(x=>x.id===id)):[]);const c=readJson(CFG_FILE,{selectedGroups:[]});selectedGroups=Array.isArray(c.selectedGroups)?c.selectedGroups:[]}
+function load(){mkdir();const d=readJson(DATA_FILE,{links:[]});links=Array.isArray(d.links)?d.links:[];const st=readJson(STATUS_FILE,{active:[]});activeLinkIds=new Set(Array.isArray(st.active)?st.active.filter(id=>links.some(x=>x.id===id)):[]);const c=readJson(CFG_FILE,{selectedGroups:[]});selectedGroups=Array.isArray(c.selectedGroups)?c.selectedGroups:[];const cached=readJson(GROUPS_FILE,[]);if(Array.isArray(cached))wa.groups=cached.filter(g=>g&&typeof g.id==="string").map(g=>({...g,name:usableGroupName(g.name)||"Grup adı alınamadı"}));const known=new Map(wa.groups.map(g=>[g.id,g]));for(const item of links){if(item.sourceJid&&usableGroupName(item.sourceGroup)){const old=known.get(item.sourceJid);if(!old||!usableGroupName(old.name))known.set(item.sourceJid,{id:item.sourceJid,name:item.sourceGroup,participants:old?.participants||0})}}wa.groups=[...known.values()]}
 function saveLinks(){atomic(DATA_FILE,{version:2,links})}function saveConfig(){atomic(CFG_FILE,{selectedGroups})}function saveActiveStatus(){atomic(STATUS_FILE,{version:1,active:[...activeLinkIds]})}
 function sign(v){return crypto.createHmac("sha256",SECRET).update(v).digest("base64url")}
 function session(){const p=Buffer.from(JSON.stringify({exp:Date.now()+SESSION_MS,n:crypto.randomBytes(24).toString("base64url")})).toString("base64url");return p+"."+sign(p)}
@@ -67,6 +67,7 @@ async function refreshGroupList(sock){
    await new Promise(resolve=>setTimeout(resolve,2000));
   }
   wa.groups=rows.map(g=>({...g,name:g.name||"Grup adı alınamadı"})).sort((a,b)=>a.name.localeCompare(b.name,"tr"));
+  atomic(GROUPS_FILE,wa.groups);
   const missing=rows.filter(g=>!usableGroupName(g.name)).length;
   console.log("Group list refreshed:",rows.length,"groups;",rows.length-missing,"named;",missing,"unnamed");
  }finally{groupRefreshRunning=false}
