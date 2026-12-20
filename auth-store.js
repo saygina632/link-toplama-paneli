@@ -204,6 +204,10 @@ function buildDatabaseFromFiles(authDir, tempDbPath, baileys, backupKey) {
 function verifyDatabase(dbPath) {
   const db = new Database(dbPath, { readonly: true, fileMustExist: true });
   try {
+    // A read-only SQLite connection may need temporary storage while running
+    // integrity_check. Keep that temporary work in memory so a full/read-only
+    // Railway volume cannot make a healthy auth database look corrupt.
+    db.pragma("temp_store = MEMORY");
     const integrity = db.pragma("integrity_check", { simple: true });
     const creds = db.prepare("SELECT value FROM auth_records WHERE filename='creds.json'").get();
     const meta = db.prepare("SELECT value FROM auth_meta WHERE key='archiveKey'").get();
