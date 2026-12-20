@@ -28,13 +28,14 @@ async function refreshActiveLinks(sock){
  try{
   for(const item of links){
    if(wa.socket!==sock||wa.state!=="connected")break;
+   const wasPending=!!item.validationPending;
    const status=await isActiveInvite(sock,item.url);
    if(status===true){activeLinkIds.add(item.id);item.validationPending=false;}
    else if(status===false){activeLinkIds.delete(item.id);item.validationPending=false;}
    else {item.validationPending=true;}
    // Temporary WhatsApp errors stay pending; never discard a collected invite on an unknown result.
    saveActiveStatus();
-   saveLinks();
+   if(wasPending!==!!item.validationPending)saveLinks();
    await new Promise(resolve=>setTimeout(resolve,1800));
   }
   if(wa.socket===sock)console.log("Invite link verification complete:",activeLinkIds.size,"confirmed active of",links.length,"archived");
