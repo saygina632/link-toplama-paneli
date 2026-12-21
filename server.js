@@ -19,7 +19,21 @@ function same(req){if(!req.headers.origin)return true;try{return new URL(req.hea
 function cleanUrl(v){const u=new URL(String(v||""));if(!["https:","http:"].includes(u.protocol)||u.username||u.password)throw Error("url");u.hash="";return u.href}
 function auth(req,res){if(valid(req))return false;send(res,401,{error:"Oturum gerekli."});return true}
 function inviteLinks(text){const found=String(text||"").match(/https?:\/\/(?:chat\.whatsapp\.com|whatsapp\.com)\/[^\s<>()"'\]]+/gi)||[];return [...new Set(found.map(x=>x.replace(/[.,!?;]+$/,""))) ]}
-function messageText(m){const c=m.message||{};return c.conversation||c.extendedTextMessage?.text||c.imageMessage?.caption||c.videoMessage?.caption||c.documentMessage?.caption||""}
+function unwrapMessage(message){
+ let current=message||{};
+ for(let i=0;i<8&&current&&typeof current==="object";i++){
+  const next=current.ephemeralMessage?.message||current.viewOnceMessage?.message||current.viewOnceMessageV2?.message||current.viewOnceMessageV2Extension?.message||current.documentWithCaptionMessage?.message||current.editedMessage?.message;
+  if(!next)break;
+  current=next;
+ }
+ return current;
+}
+function messageText(m){
+ const c=unwrapMessage(m?.message),parts=[];
+ const add=v=>{if(typeof v==="string"&&v.trim())parts.push(v)};
+ add(c?.conversation);add(c?.extendedTextMessage?.text);add(c?.imageMessage?.caption);add(c?.videoMessage?.caption);add(c?.documentMessage?.caption);add(c?.documentWithCaptionMessage?.message?.documentMessage?.caption);add(c?.buttonsResponseMessage?.selectedDisplayText);add(c?.listResponseMessage?.title);add(c?.templateButtonReplyMessage?.selectedDisplayText);
+ return [...new Set(parts)].join("\\n");
+}
 function inviteCode(url){try{const u=new URL(url);if(!["chat.whatsapp.com","www.whatsapp.com","whatsapp.com"].includes(u.hostname.toLowerCase()))return "";const parts=u.pathname.split("/").filter(Boolean);if(parts.length!==1)return "";const code=parts[0];return /^[A-Za-z0-9_-]{10,}$/.test(code)?code:""}catch{return ""}}
 function findInviteByCode(url){const code=inviteCode(url);return code?links.find(item=>inviteCode(item.url)===code):undefined}
 async function isActiveInvite(sock,url){const code=inviteCode(url);if(!code)return false;try{const info=await sock.groupGetInviteInfo(code);return !!info?.id}catch(e){const status=e?.output?.statusCode||e?.statusCode||e?.status;const msg=String(e?.message||"").toLowerCase();if(status===404||status===410||/invite.*(not found|invalid|revoked|expired)|invalid.*invite|gone/.test(msg))return false;console.warn("Invite validation deferred; keeping previous status:",JSON.stringify({status:status||null,message:msg||null,outputMessage:e?.output?.payload?.message||e?.output?.payload?.error||null,dataMessage:e?.data?.message||e?.data?.error||null,stackTop:String(e?.stack||"").split("\\n").slice(0,2).join(" | ")}));return null}}
@@ -120,27 +134,31 @@ async function startWhatsApp(){
   sock.ev.on("groups.update",()=>queueGroupRefresh("Group update"));
   sock.ev.on("group-participants.update",()=>queueGroupRefresh("Group membership"));
   const collectMessages=async(messages,source)=>{
-   let changed=false;
+   let linksChanged=false,statusChanged=false;
    for(const m of messages||[]){
     const jid=m.key?.remoteJid;
     if(!jid||!jid.endsWith("@g.us")||!selectedGroups.includes(jid))continue;
     const body=messageText(m);
     for(const raw of inviteLinks(body)){
      try{
-      const u=cleanUrl(raw);
-      // WhatsApp'tan aktiflik doğrulanır; tekrar kontrolünde URL parametreleri değil davet kodu esas alınır.
-      const inviteStatus=await isActiveInvite(sock,u);
-      if(inviteStatus!==true)continue;
-      const existing=findInviteByCode(u);
-      if(existing){activeLinkIds.add(existing.id);existing.validationPending=false;continue}
+      const u=cleanUrl(raw),code=inviteCode(u);
+      if(!code)continue;
+      // Geçici doğrulama hatasında linki kaybetme: bekleyen olarak kaydet, sonra yeniden doğrula.
+      const inviteStatus=await isActiveInvite(sock,u),existing=findInviteByCode(u);
+      if(existing){
+       if(inviteStatus===true){if(!activeLinkIds.has(existing.id))statusChanged=true;activeLinkIds.add(existing.id);if(existing.validationPending){existing.validationPending=false;linksChanged=true}}
+       else if(inviteStatus===null&&!existing.validationPending){existing.validationPending=true;linksChanged=true}
+       continue;
+      }
       const group=wa.groups.find(g=>g.id===jid),id=crypto.randomUUID();
-      links.push({id,url:u,note:"",sourceGroup:group?.name||jid,sourceJid:jid,addedAt:new Date().toISOString(),method:source==="history"?"history":"automatic",validationPending:false});
-      activeLinkIds.add(id);
-      changed=true;
-     }catch{}
+      links.push({id,url:u,note:"",sourceGroup:group?.name||jid,sourceJid:jid,addedAt:new Date().toISOString(),method:source==="history"?"history":"automatic",validationPending:inviteStatus!==true});
+      linksChanged=true;
+      if(inviteStatus===true){activeLinkIds.add(id);statusChanged=true}
+     }catch(e){console.warn("Invite collection skipped",e?.message||String(e))}
     }
    }
-   if(changed)saveLinks();
+   if(linksChanged)saveLinks();
+   if(statusChanged)saveActiveStatus();
   };
   // WhatsApp'ın eşleştirme sırasında gönderdiği mevcut sohbet geçmişindeki grup linklerini de arşivle.
   sock.ev.on("messaging-history.set",({messages})=>{void collectMessages(messages,"history")});
