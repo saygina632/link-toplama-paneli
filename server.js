@@ -56,10 +56,13 @@ async function refreshActiveLinks(sock){
   if(wa.socket===sock)console.log("Invite link verification complete:",activeLinkIds.size,"confirmed active of",links.length,"archived");
  }finally{inviteValidationRunning=false}
 }
-let groupRefreshRunning=false,groupRefreshAgain=false,groupRefreshTimer=null,groupEventTimer=null,inviteRefreshTimer=null;
+let groupRefreshRunning=false,groupRefreshAgain=false,groupRefreshTimer=null,groupEventTimer=null,inviteRefreshTimer=null,lastGroupRefreshAt=0;
+const GROUP_REFRESH_COOLDOWN_MS=120000,GROUP_EVENT_DEBOUNCE_MS=30000,GROUP_PERIODIC_REFRESH_MS=30*60*1000;
 function usableGroupName(value){const name=String(value||"").trim();const key=name.toLocaleLowerCase("tr-TR").replace(/[.!?…]+$/g,"").replace(/\s+/g," ");return name&&!["isimsiz grup","unnamed group","unknown group","grup adı alınamadı","grup bulunamadı","unknown","group","grup"].includes(key)?name:""}
 async function refreshGroupList(sock){
- if(groupRefreshRunning){groupRefreshAgain=true;return}
+ if(groupRefreshRunning){groupRefreshAgain=true;return false}
+ const remaining=GROUP_REFRESH_COOLDOWN_MS-(Date.now()-lastGroupRefreshAt);
+ if(remaining>0)return false;
  groupRefreshRunning=true;
  try{
   const gs=await sock.groupFetchAllParticipating(),entries=Object.entries(gs||{});
@@ -81,14 +84,16 @@ async function refreshGroupList(sock){
   }
   wa.groups=rows.map(g=>({...g,name:g.name||"Grup adı alınamadı"})).sort((a,b)=>a.name.localeCompare(b.name,"tr"));
   atomic(GROUPS_FILE,wa.groups);
+  lastGroupRefreshAt=Date.now();
   const missing=rows.filter(g=>!usableGroupName(g.name)).length;
   console.log("Group list refreshed:",rows.length,"groups;",rows.length-missing,"named;",missing,"unnamed");
+  return true;
  }finally{
   groupRefreshRunning=false;
   if(groupRefreshAgain&&wa.socket===sock&&wa.state==="connected"){
    groupRefreshAgain=false;
    clearTimeout(groupEventTimer);
-   groupEventTimer=setTimeout(()=>{void refreshGroupList(sock).catch(e=>console.warn("Queued group refresh failed",e?.message||String(e)))},1200);
+   groupEventTimer=setTimeout(()=>{void refreshGroupList(sock).catch(e=>console.warn("Queued group refresh failed",e?.message||String(e)))},GROUP_REFRESH_COOLDOWN_MS);
   }
  }
 }
@@ -105,8 +110,7 @@ function scheduleGroupRefresh(sock,delay){
  groupRefreshTimer=setTimeout(async()=>{
   if(wa.socket!==sock||wa.state!=="connected")return;
   try{await refreshGroupList(sock)}catch(e){console.warn("Scheduled group refresh failed",e?.message||String(e))}
-  const missing=wa.groups.some(g=>!usableGroupName(g.name));
-  scheduleGroupRefresh(sock,missing?30000:10*60*1000);
+  scheduleGroupRefresh(sock,GROUP_PERIODIC_REFRESH_MS);
  },delay);
 }
 async function startWhatsApp(){
@@ -128,7 +132,7 @@ async function startWhatsApp(){
    clearTimeout(groupEventTimer);
    groupEventTimer=setTimeout(()=>{
     void refreshGroupList(sock).catch(e=>console.warn(eventName+" refresh failed",e?.message||String(e)));
-   },1200);
+   },GROUP_EVENT_DEBOUNCE_MS);
   };
   sock.ev.on("groups.upsert",()=>queueGroupRefresh("Group upsert"));
   sock.ev.on("groups.update",()=>queueGroupRefresh("Group update"));
@@ -185,7 +189,7 @@ if(process.env.DIAG_ONLY==="1"){
   if(req.method==="POST"&&url.pathname==="/api/whatsapp/connect"){if(!same(req))return send(res,403,{error:"Kaynak doğrulanamadı"});startWhatsApp();return send(res,202,{ok:true,state:wa.state})}
   if(req.method==="POST"&&url.pathname==="/api/whatsapp/disconnect"){if(!same(req))return send(res,403,{error:"Kaynak doğrulanamadı"});stopWhatsApp();return send(res,200,{ok:true})}
   if(req.method==="GET"&&url.pathname==="/api/groups")return send(res,200,wa.groups.map(g=>({...g,selected:selectedGroups.includes(g.id)})));
-  if(req.method==="POST"&&url.pathname==="/api/groups/refresh"){if(!same(req))return send(res,403,{error:"Kaynak doğrulanamadı"});if(wa.state!=="connected"||!wa.socket)return send(res,409,{error:"WhatsApp bağlı değil"});try{const sock=wa.socket;let waited=0;while(groupRefreshRunning&&wa.socket===sock&&waited<30000){await new Promise(resolve=>setTimeout(resolve,250));waited+=250}if(wa.socket!==sock||wa.state!=="connected")return send(res,409,{error:"WhatsApp bağlantısı yenileme sırasında kesildi"});if(groupRefreshRunning)return send(res,409,{error:"Grup yenilemesi hâlâ sürüyor. Birkaç saniye sonra tekrar deneyin."});await refreshGroupList(sock);const named=wa.groups.filter(g=>usableGroupName(g.name)).length;return send(res,200,{ok:true,total:wa.groups.length,named,missing:wa.groups.length-named})}catch(e){console.error("Manual group refresh failed",e?.stack||e);return send(res,500,{error:"Grup listesi yenilenemedi"})}}
+  if(req.method==="POST"&&url.pathname==="/api/groups/refresh"){if(!same(req))return send(res,403,{error:"Kaynak doğrulanamadı"});if(wa.state!=="connected"||!wa.socket)return send(res,409,{error:"WhatsApp bağlı değil"});try{const sock=wa.socket;let waited=0;while(groupRefreshRunning&&wa.socket===sock&&waited<30000){await new Promise(resolve=>setTimeout(resolve,250));waited+=250}if(wa.socket!==sock||wa.state!=="connected")return send(res,409,{error:"WhatsApp bağlantısı yenileme sırasında kesildi"});if(groupRefreshRunning)return send(res,409,{error:"Grup yenilemesi hâlâ sürüyor. Birkaç saniye sonra tekrar deneyin."});const refreshed=await refreshGroupList(sock);if(!refreshed)return send(res,429,{error:"WhatsApp hız sınırını korumak için grup listesi yakın zamanda yenilendi. Birkaç dakika sonra tekrar deneyin."});const named=wa.groups.filter(g=>usableGroupName(g.name)).length;return send(res,200,{ok:true,total:wa.groups.length,named,missing:wa.groups.length-named})}catch(e){console.error("Manual group refresh failed",e?.stack||e);return send(res,500,{error:"Grup listesi yenilenemedi"})}}
   if(req.method==="POST"&&url.pathname==="/api/groups/select"){if(!same(req))return send(res,403,{error:"Kaynak doğrulanamadı"});try{const b=await body(req),ids=Array.isArray(b.ids)?b.ids:[];const known=new Set(wa.groups.map(g=>g.id));if(ids.some(id=>!known.has(id)))return send(res,400,{error:"Bilinmeyen grup"});selectedGroups=[...new Set(ids)];saveConfig();return send(res,200,{ok:true,selectedGroups})}catch{return send(res,400,{error:"Geçersiz istek"})}}
   if(req.method==="GET"&&url.pathname==="/api/links")return send(res,200,links.filter(x=>activeLinkIds.has(x.id)||x.validationPending).map(x=>({...x,active:activeLinkIds.has(x.id)})).slice().sort((a,b)=>b.addedAt.localeCompare(a.addedAt)));
   if(req.method==="POST"&&url.pathname==="/api/links"){if(!same(req))return send(res,403,{error:"Kaynak doğrulanamadı"});try{const b=await body(req),u=cleanUrl(b.url);if(wa.state!=="connected"||!wa.socket)return send(res,503,{error:"Aktif bağlantı doğrulaması için WhatsApp bağlı olmalı"});if(await isActiveInvite(wa.socket,u)!==true)return send(res,400,{error:"Bu WhatsApp davet bağlantısı şu an doğrulanamadı veya aktif değil"});const old=findInviteByCode(u);if(old){activeLinkIds.add(old.id);old.validationPending=false;saveActiveStatus();return send(res,200,{...old,duplicate:true})}const id=crypto.randomUUID(),item={id,url:u,note:String(b.note||"").slice(0,300),sourceGroup:String(b.sourceGroup||"").slice(0,120),addedAt:new Date().toISOString(),method:"manual"};links.push(item);activeLinkIds.add(id);saveLinks();return send(res,201,item)}catch(e){return send(res,e.message==="too_large"?413:400,{error:"Geçerli aktif WhatsApp davet bağlantısı girin"})}}
