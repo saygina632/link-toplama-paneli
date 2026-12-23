@@ -164,11 +164,33 @@ async function startWhatsApp(){
   const {state,saveCreds}=await require("./auth-store").useSqliteAuthState({baileys,fs,path,DATA_DIR,AUTH_DIR,AUTH_DB});wa.saveCreds=saveCreds;
   const browser=baileys.Browsers?.macOS?baileys.Browsers.macOS("Desktop"):["Mac OS","Chrome","10.15.7"];
   const sock=makeSocket({auth:state,printQRInTerminal:false,browser,syncFullHistory:true,shouldSyncHistoryMessage:()=>true,markOnlineOnConnect:false});wa.socket=sock;
+  let recentHistoryRequested=false,recentHistoryRetryTimer=null;
+  const requestRecentGroupMessages=async()=>{
+   if(recentHistoryRequested||wa.socket!==sock||wa.state!=="connected")return;
+   try{
+    const requestId=await sock.fetchRecentConversations(Math.max(300,selectedGroups.length+20),20);
+    recentHistoryRequested=true;
+    console.log("Recent WhatsApp conversations history requested:",JSON.stringify({requestId,conversationCount:Math.max(300,selectedGroups.length+20),messagesPerConversation:20,selectedGroups:selectedGroups.length}));
+   }catch(error){
+    console.warn("Recent WhatsApp conversations history request failed:",error?.message||String(error));
+    clearTimeout(recentHistoryRetryTimer);
+    recentHistoryRetryTimer=setTimeout(()=>{void requestRecentGroupMessages()},10*60*1000);
+   }
+  };
   sock.ev.on("creds.update",saveCreds);
   sock.ev.on("connection.update",async u=>{
    if(u.qr){try{const QR=await import("qrcode");wa.qr=await (QR.default||QR).toDataURL(u.qr);wa.state="qr"}catch(e){wa.error="QR üretilemedi: "+e.message}}
-   if(u.connection==="open"){wa.state="connected";wa.qr=null;wa.error=null;scheduleGroupRefresh(sock,30000);scheduleInviteRefresh(sock);try{await refreshGroupList(sock);await refreshActiveLinks(sock)}catch(e){wa.error="Grup listesi alınamadı: "+e.message;console.warn("Initial WhatsApp sync failed; scheduled retries remain active:",e.message)}}
-   if(u.connection==="close"){clearTimeout(groupRefreshTimer);clearTimeout(groupEventTimer);clearTimeout(inviteRefreshTimer);wa.socket=null;wa.qr=null;wa.state="disconnected";const code=u.lastDisconnect?.error?.output?.statusCode;if(code===baileys.DisconnectReason?.loggedOut){wa.state="logged_out";wa.error="WhatsApp oturumu kapatılmış. Yeniden QR eşleştirmesi gerekli."}else{clearTimeout(wa.retry);wa.retry=setTimeout(()=>startWhatsApp(),5000)}}
+   if(u.connection==="open"){
+    wa.state="connected";wa.qr=null;wa.error=null;
+    scheduleGroupRefresh(sock,wa.groups.length?10*60*1000:30000);
+    scheduleInviteRefresh(sock);
+    if(wa.groups.length)console.log("Using cached WhatsApp group list:",wa.groups.length,"groups; avoiding an unnecessary startup metadata request");
+    else try{await refreshGroupList(sock)}catch(e){console.warn("Initial group list refresh deferred:",e.message)}
+    try{await refreshActiveLinks(sock)}catch(e){console.warn("Initial invite validation deferred:",e.message)}
+    clearTimeout(recentHistoryRetryTimer);
+    setTimeout(()=>{void requestRecentGroupMessages()},8000);
+   }
+   if(u.connection==="close"){clearTimeout(groupRefreshTimer);clearTimeout(groupEventTimer);clearTimeout(inviteRefreshTimer);clearTimeout(recentHistoryRetryTimer);wa.socket=null;wa.qr=null;wa.state="disconnected";const code=u.lastDisconnect?.error?.output?.statusCode;if(code===baileys.DisconnectReason?.loggedOut){wa.state="logged_out";wa.error="WhatsApp oturumu kapatılmış. Yeniden QR eşleştirmesi gerekli."}else{clearTimeout(wa.retry);wa.retry=setTimeout(()=>startWhatsApp(),5000)}}
   });
   const queueGroupRefresh=(eventName)=>{
    if(wa.socket!==sock||wa.state!=="connected")return;
