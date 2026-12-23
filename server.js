@@ -3,7 +3,7 @@ const http=require("http"),fs=require("fs"),path=require("path"),crypto=require(
 const PORT=Number(process.env.PORT||8080),PUBLIC=path.join(__dirname,"public");
 const DATA_DIR=process.env.RAILWAY_VOLUME_MOUNT_PATH||"/data",DATA_FILE=path.join(DATA_DIR,"links.json"),CFG_FILE=path.join(DATA_DIR,"panel-config.json"),STATUS_FILE=path.join(DATA_DIR,"link-status.json"),GROUPS_FILE=path.join(DATA_DIR,"groups-cache.json"),AUTH_DIR=path.join(DATA_DIR,"whatsapp-auth"),AUTH_DB=path.join(DATA_DIR,"whatsapp-auth.sqlite");
 const PASSWORD=process.env.PANEL_PASSWORD||"",SECRET=process.env.SESSION_SECRET||"",SESSION_MS=7*864e5,MAX_BODY=32768;
-let links=[],selectedGroups=[],activeLinkIds=new Set(),inviteValidationRunning=false,wa={state:"disconnected",qr:null,error:null,groups:[],socket:null,starting:false,retry:null,saveCreds:null};
+let links=[],selectedGroups=[],activeLinkIds=new Set(),inviteValidationRunning=false,inviteValidationBlockedUntil=0,wa={state:"disconnected",qr:null,error:null,groups:[],socket:null,starting:false,retry:null,saveCreds:null};
 const mkdir=()=>fs.mkdirSync(DATA_DIR,{recursive:true});
 function readJson(file,fallback){try{return JSON.parse(fs.readFileSync(file,"utf8"))}catch{return fallback}}
 function atomic(file,data){mkdir();const tmp=file+".tmp";fs.writeFileSync(tmp,JSON.stringify(data,null,2),{mode:0o600});fs.renameSync(tmp,file)}
@@ -36,9 +36,9 @@ function messageText(m){
 }
 function inviteCode(url){try{const u=new URL(url);if(!["chat.whatsapp.com","www.whatsapp.com","whatsapp.com"].includes(u.hostname.toLowerCase()))return "";const parts=u.pathname.split("/").filter(Boolean);if(parts.length!==1)return "";const code=parts[0];return /^[A-Za-z0-9_-]{10,}$/.test(code)?code:""}catch{return ""}}
 function findInviteByCode(url){const code=inviteCode(url);return code?links.find(item=>inviteCode(item.url)===code):undefined}
-async function isActiveInvite(sock,url){const code=inviteCode(url);if(!code)return false;try{const info=await sock.groupGetInviteInfo(code);return !!info?.id}catch(e){const status=e?.output?.statusCode||e?.statusCode||e?.status;const msg=String(e?.message||"").toLowerCase();if(status===404||status===410||/invite.*(not found|invalid|revoked|expired)|invalid.*invite|gone/.test(msg))return false;console.warn("Invite validation deferred; keeping previous status:",JSON.stringify({status:status||null,message:msg||null,outputMessage:e?.output?.payload?.message||e?.output?.payload?.error||null,dataMessage:e?.data?.message||e?.data?.error||null,stackTop:String(e?.stack||"").split("\\n").slice(0,2).join(" | ")}));return null}}
+async function isActiveInvite(sock,url){const code=inviteCode(url);if(!code)return false;try{const info=await sock.groupGetInviteInfo(code);return !!info?.id}catch(e){const status=e?.output?.statusCode||e?.statusCode||e?.status;const msg=String(e?.message||"").toLowerCase();if(status===404||status===410||/invite.*(not found|invalid|revoked|expired)|invalid.*invite|gone/.test(msg))return false;if(status===500&&/not-authorized/.test(msg))inviteValidationBlockedUntil=Math.max(inviteValidationBlockedUntil,Date.now()+15*60*1000);console.warn("Invite validation deferred; keeping previous status:",JSON.stringify({status:status||null,message:msg||null,outputMessage:e?.output?.payload?.message||e?.output?.payload?.error||null,dataMessage:e?.data?.message||e?.data?.error||null,stackTop:String(e?.stack||"").split("\\n").slice(0,2).join(" | ")}));return null}}
 async function refreshActiveLinks(sock){
- if(inviteValidationRunning||wa.socket!==sock||wa.state!=="connected")return;
+ if(inviteValidationRunning||wa.socket!==sock||wa.state!=="connected"||inviteValidationBlockedUntil>Date.now())return;
  inviteValidationRunning=true;
  try{
   let removed=0,linksChanged=false;
@@ -51,6 +51,7 @@ async function refreshActiveLinks(sock){
    else {item.validationPending=true;}
    if(wasPending!==!!item.validationPending)linksChanged=true;
    saveActiveStatus();
+   if(status===null&&inviteValidationBlockedUntil>Date.now()){console.warn("Invite validation paused after WhatsApp not-authorized response; stored links were preserved.");break}
    await new Promise(resolve=>setTimeout(resolve,3000));
   }
   if(linksChanged)saveLinks();
@@ -113,7 +114,7 @@ function scheduleInviteRefresh(sock,delay=5*60*1000){
  inviteRefreshTimer=setTimeout(async()=>{
   if(wa.socket!==sock||wa.state!=="connected")return;
   try{await refreshActiveLinks(sock)}catch(e){console.warn("Scheduled invite validation failed",e?.message||String(e))}
-  if(wa.socket===sock&&wa.state==="connected")scheduleInviteRefresh(sock,5*60*1000);
+  if(wa.socket===sock&&wa.state==="connected")scheduleInviteRefresh(sock,Math.max(5*60*1000,inviteValidationBlockedUntil-Date.now()));
  },delay);
 }
 function scheduleGroupRefresh(sock,delay){
@@ -213,9 +214,9 @@ if(process.env.DIAG_ONLY==="1"){
   if(req.method==="GET"&&url.pathname==="/api/groups")return send(res,200,wa.groups.map(g=>({...g,selected:selectedGroups.includes(g.id)})));
   if(req.method==="POST"&&url.pathname==="/api/groups/refresh"){if(!same(req))return send(res,403,{error:"Kaynak doğrulanamadı"});if(wa.state!=="connected"||!wa.socket)return send(res,409,{error:"WhatsApp bağlı değil"});const sock=wa.socket;if(groupRefreshRunning){scheduleGroupRefresh(sock,60000);return send(res,202,{ok:true,queued:true,total:wa.groups.length,named:wa.groups.filter(g=>usableGroupName(g.name)).length,message:"Yenileme sürüyor; liste otomatik güncellenecek."})}try{const refreshed=await refreshGroupList(sock);if(!refreshed){const wait=Math.max(60000,groupRefreshBlockedUntil-Date.now(),GROUP_REFRESH_COOLDOWN_MS-(Date.now()-lastGroupRefreshAt));scheduleGroupRefresh(sock,wait);return send(res,202,{ok:true,queued:true,total:wa.groups.length,named:wa.groups.filter(g=>usableGroupName(g.name)).length,retryInMs:wait,message:"WhatsApp geçici hız sınırı uyguluyor; yenileme sıraya alındı."})}const named=wa.groups.filter(g=>usableGroupName(g.name)).length;return send(res,200,{ok:true,queued:false,total:wa.groups.length,named,missing:wa.groups.length-named})}catch(e){console.error("Manual group refresh failed",e?.stack||e);const wait=Math.max(60000,groupRefreshBlockedUntil-Date.now());scheduleGroupRefresh(sock,wait);return send(res,202,{ok:true,queued:true,total:wa.groups.length,named:wa.groups.filter(g=>usableGroupName(g.name)).length,retryInMs:wait,message:"Yenileme otomatik tekrar denenecek."})}}
   if(req.method==="POST"&&url.pathname==="/api/groups/select"){if(!same(req))return send(res,403,{error:"Kaynak doğrulanamadı"});try{const b=await body(req);void b;selectedGroups=wa.groups.map(g=>g.id);saveConfig();return send(res,200,{ok:true,selectedGroups})}catch{return send(res,400,{error:"Geçersiz istek"})}}
-  if(req.method==="GET"&&url.pathname==="/api/links")return send(res,200,links.filter(x=>activeLinkIds.has(x.id)).map(x=>({...x,active:true,validationPending:false})).slice().sort((a,b)=>b.addedAt.localeCompare(a.addedAt)));
+  if(req.method==="GET"&&url.pathname==="/api/links")return send(res,200,links.map(x=>({...x,active:activeLinkIds.has(x.id),validationPending:!!x.validationPending||!activeLinkIds.has(x.id)})).slice().sort((a,b)=>b.addedAt.localeCompare(a.addedAt)));
   if(req.method==="POST"&&url.pathname==="/api/links"){if(!same(req))return send(res,403,{error:"Kaynak doğrulanamadı"});try{const b=await body(req),u=cleanUrl(b.url);if(wa.state!=="connected"||!wa.socket)return send(res,503,{error:"Aktif bağlantı doğrulaması için WhatsApp bağlı olmalı"});if(await isActiveInvite(wa.socket,u)!==true)return send(res,400,{error:"Bu WhatsApp davet bağlantısı şu an doğrulanamadı veya aktif değil"});const old=findInviteByCode(u);if(old){activeLinkIds.add(old.id);old.validationPending=false;saveActiveStatus();return send(res,200,{...old,duplicate:true})}const id=crypto.randomUUID(),item={id,url:u,note:String(b.note||"").slice(0,300),sourceGroup:String(b.sourceGroup||"").slice(0,120),addedAt:new Date().toISOString(),method:"manual"};links.push(item);activeLinkIds.add(id);saveLinks();return send(res,201,item)}catch(e){return send(res,e.message==="too_large"?413:400,{error:"Geçerli aktif WhatsApp davet bağlantısı girin"})}}
-  if(req.method==="GET"&&url.pathname==="/api/export")return send(res,200,{exportedAt:new Date().toISOString(),links:links.filter(x=>activeLinkIds.has(x.id))},"application/json; charset=utf-8",{"Content-Disposition":"attachment; filename=link-arsivi.json"});
+  if(req.method==="GET"&&url.pathname==="/api/export")return send(res,200,{exportedAt:new Date().toISOString(),links:links.map(x=>({...x,active:activeLinkIds.has(x.id),validationPending:!!x.validationPending||!activeLinkIds.has(x.id)}))},"application/json; charset=utf-8",{"Content-Disposition":"attachment; filename=link-arsivi.json"});
   const del=url.pathname.match(/^\/api\/links\/([a-f0-9-]+)$/i);if(req.method==="DELETE"&&del){if(!same(req))return send(res,403,{error:"Kaynak doğrulanamadı"});const n=links.length;links=links.filter(x=>x.id!==del[1]);if(n!==links.length)saveLinks();return send(res,n===links.length?404:200,{ok:n!==links.length})}
   return send(res,404,{error:"Bulunamadı"});
  }
