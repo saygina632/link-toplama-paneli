@@ -181,33 +181,30 @@ async function startWhatsApp(){
   sock.ev.on("groups.update",()=>queueGroupRefresh("Group update"));
   sock.ev.on("group-participants.update",()=>queueGroupRefresh("Group membership"));
   const collectMessages=async(messages,source)=>{
-   let linksChanged=false,statusChanged=false;
+   let linksChanged=false,scanned=0,found=0;
    for(const m of messages||[]){
     const jid=m.key?.remoteJid;
     if(!jid||!jid.endsWith("@g.us")||!selectedGroups.includes(jid))continue;
+    scanned++;
     const body=messageText(m);
     for(const raw of inviteLinks(body)){
      try{
       const u=cleanUrl(raw),code=inviteCode(u);
-      if(!code)continue;
-      // Geçici doğrulama hatasında linki kaybetme: bekleyen olarak kaydet, sonra yeniden doğrula.
-      const inviteStatus=await isActiveInvite(sock,u),existing=findInviteByCode(u);
-      if(existing){
-       if(inviteStatus===true){if(!activeLinkIds.has(existing.id))statusChanged=true;activeLinkIds.add(existing.id);if(existing.validationPending){existing.validationPending=false;linksChanged=true}}
-       else if(inviteStatus===false){links=links.filter(x=>x.id!==existing.id);activeLinkIds.delete(existing.id);linksChanged=true;statusChanged=true}
-       else if(!existing.validationPending){existing.validationPending=true;linksChanged=true}
-       continue;
-      }
-      if(inviteStatus===false)continue;
-      const group=wa.groups.find(g=>g.id===jid),id=crypto.randomUUID();
-      links.push({id,url:u,note:"",sourceGroup:group?.name||jid,sourceJid:jid,addedAt:new Date().toISOString(),method:source==="history"?"history":"automatic",validationPending:inviteStatus!==true});
-      linksChanged=true;
-      if(inviteStatus===true){activeLinkIds.add(id);statusChanged=true}
+      if(!code||findInviteByCode(u))continue;
+      const group=wa.groups.find(g=>g.id===jid);
+      // Önce bağlantıyı anında arşivle. WhatsApp doğrulamasını mesaj taramasından ayır:
+      // 12 saniyelik doğrulama aralığı geçmiş mesajların toplanmasını yavaşlatmasın.
+      links.push({id:crypto.randomUUID(),url:u,note:"",sourceGroup:group?.name||jid,sourceJid:jid,addedAt:new Date().toISOString(),method:source==="history"?"history":"automatic",validationPending:true});
+      linksChanged=true;found++;
      }catch(e){console.warn("Invite collection skipped",e?.message||String(e))}
     }
    }
-   if(linksChanged)saveLinks();
-   if(statusChanged)saveActiveStatus();
+   if(linksChanged){
+    saveLinks();
+    console.log("Selected-group link harvest:",source,"messages:",scanned,"new candidates:",found,"stored:",links.length);
+    // Arşivleme tamamlandı; aktiflik denetimi ayrı kuyrukta ve kontrollü hızda yürüsün.
+    scheduleInviteRefresh(sock,10000);
+   }
   };
   // WhatsApp'ın eşleştirme sırasında gönderdiği mevcut sohbet geçmişindeki grup linklerini de arşivle.
   sock.ev.on("messaging-history.set",({messages})=>{void collectMessages(messages,"history")});
