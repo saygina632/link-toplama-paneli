@@ -168,9 +168,13 @@ async function startWhatsApp(){
   const requestRecentGroupMessages=async()=>{
    if(recentHistoryRequested||wa.socket!==sock||wa.state!=="connected")return;
    try{
-    const requestId=await sock.fetchRecentConversations(Math.max(300,selectedGroups.length+20),20);
+    const conversationCount=Math.max(300,selectedGroups.length+20),messagesPerConversation=20;
+    const proto=baileys.proto||baileys.default?.proto;
+    const requestType=proto?.Message?.PeerDataOperationRequestType?.RECENT_CONVERSATIONS_ON_DEMAND_REQUEST;
+    if(typeof sock.sendPeerDataOperationMessage!=="function"||requestType==null)throw new Error("Installed Baileys does not expose recent-conversation peer request support");
+    const requestId=await sock.sendPeerDataOperationMessage({recentConversationsOnDemandRequest:{conversationCount,messagesPerConversation},peerDataOperationRequestType:requestType});
     recentHistoryRequested=true;
-    console.log("Recent WhatsApp conversations history requested:",JSON.stringify({requestId,conversationCount:Math.max(300,selectedGroups.length+20),messagesPerConversation:20,selectedGroups:selectedGroups.length}));
+    console.log("Recent WhatsApp conversations history requested:",JSON.stringify({requestId,conversationCount,messagesPerConversation,selectedGroups:selectedGroups.length}));
    }catch(error){
     console.warn("Recent WhatsApp conversations history request failed:",error?.message||String(error));
     clearTimeout(recentHistoryRetryTimer);
