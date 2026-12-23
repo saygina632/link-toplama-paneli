@@ -172,9 +172,12 @@ async function startWhatsApp(){
     const proto=baileys.proto||baileys.default?.proto;
     const requestType=proto?.Message?.PeerDataOperationRequestType?.RECENT_CONVERSATIONS_ON_DEMAND_REQUEST;
     if(typeof sock.sendPeerDataOperationMessage!=="function"||requestType==null)throw new Error("Installed Baileys does not expose recent-conversation peer request support");
-    const requestId=await sock.sendPeerDataOperationMessage({recentConversationsOnDemandRequest:{conversationCount,messagesPerConversation},peerDataOperationRequestType:requestType});
+    const myJid=(baileys.jidNormalizedUser||baileys.default?.jidNormalizedUser)?.(state.creds.me?.id)||state.creds.me?.id;
+    const protocolType=proto?.Message?.ProtocolMessage?.Type?.PEER_DATA_OPERATION_REQUEST_MESSAGE;
+    if(!myJid||protocolType==null||typeof sock.relayMessage!=="function")throw new Error("Baileys peer-data relay support is unavailable");
+    const requestId=await sock.relayMessage(myJid,{protocolMessage:{peerDataOperationRequestMessage:{recentConversationsOnDemandRequest:{conversationCount,messagesPerConversation},peerDataOperationRequestType:requestType},type:protocolType}},{additionalAttributes:{category:"peer",push_priority:"high_force",privacy_sensitive:"1"},additionalNodes:[{tag:"meta",attrs:{appdata:"default"}}]});
     recentHistoryRequested=true;
-    console.log("Recent WhatsApp conversations history requested:",JSON.stringify({requestId,conversationCount,messagesPerConversation,selectedGroups:selectedGroups.length}));
+    console.log("Recent WhatsApp conversations history requested:",JSON.stringify({requestId,conversationCount,messagesPerConversation,selectedGroups:selectedGroups.length,privacySensitive:true}));
    }catch(error){
     console.warn("Recent WhatsApp conversations history request failed:",error?.message||String(error));
     clearTimeout(recentHistoryRetryTimer);
