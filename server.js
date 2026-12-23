@@ -36,7 +36,27 @@ function messageText(m){
 }
 function inviteCode(url){try{const u=new URL(url);if(!["chat.whatsapp.com","www.whatsapp.com","whatsapp.com"].includes(u.hostname.toLowerCase()))return "";const parts=u.pathname.split("/").filter(Boolean);if(parts.length!==1)return "";const code=parts[0];return /^[A-Za-z0-9_-]{10,}$/.test(code)?code:""}catch{return ""}}
 function findInviteByCode(url){const code=inviteCode(url);return code?links.find(item=>inviteCode(item.url)===code):undefined}
-async function isActiveInvite(sock,url){const code=inviteCode(url);if(!code)return false;try{const info=await sock.groupGetInviteInfo(code);return !!info?.id}catch(e){const status=e?.output?.statusCode||e?.statusCode||e?.status;const msg=String(e?.message||"").toLowerCase();if(status===404||status===410||/invite.*(not found|invalid|revoked|expired)|invalid.*invite|gone/.test(msg))return false;if(status===500&&/not-authorized/.test(msg))inviteValidationBlockedUntil=Math.max(inviteValidationBlockedUntil,Date.now()+15*60*1000);console.warn("Invite validation deferred; keeping previous status:",JSON.stringify({status:status||null,message:msg||null,outputMessage:e?.output?.payload?.message||e?.output?.payload?.error||null,dataMessage:e?.data?.message||e?.data?.error||null,stackTop:String(e?.stack||"").split("\\n").slice(0,2).join(" | ")}));return null}}
+let inviteQueryQueue=Promise.resolve(),lastInviteQueryAt=0;const INVITE_QUERY_GAP_MS=12000,INVITE_RETRY_BLOCK_MS=30*60*1000;
+async function isActiveInvite(sock,url){
+ const code=inviteCode(url);if(!code)return false;
+ const run=async()=>{
+  if(wa.socket!==sock||wa.state!=="connected")return null;
+  const wait=Math.max(0,INVITE_QUERY_GAP_MS-(Date.now()-lastInviteQueryAt));
+  if(wait)await new Promise(resolve=>setTimeout(resolve,wait));
+  if(wa.socket!==sock||wa.state!=="connected")return null;
+  lastInviteQueryAt=Date.now();
+  try{const info=await sock.groupGetInviteInfo(code);return !!info?.id}
+  catch(e){
+   const status=e?.data||e?.output?.statusCode||e?.statusCode||e?.status;
+   const msg=String(e?.message||"").toLowerCase();
+   if(status===404||status===410||/invite.*(not found|invalid|revoked|expired)|invalid.*invite|gone/.test(msg))return false;
+   if(status===500||/not-authorized|rate-overlimit|too many|temporarily unavailable/.test(msg))inviteValidationBlockedUntil=Math.max(inviteValidationBlockedUntil,Date.now()+INVITE_RETRY_BLOCK_MS);
+   console.warn("Invite validation deferred; keeping previous status:",JSON.stringify({status:status||null,message:msg||null,outputMessage:e?.output?.payload?.message||e?.output?.payload?.error||null,dataMessage:e?.data?.message||e?.data?.error||null,stackTop:String(e?.stack||"").split("\\n").slice(0,2).join(" | ")}));
+   return null;
+  }
+ };
+ const result=inviteQueryQueue.then(run,run);inviteQueryQueue=result.catch(()=>{});return result;
+}
 async function refreshActiveLinks(sock){
  if(inviteValidationRunning||wa.socket!==sock||wa.state!=="connected"||inviteValidationBlockedUntil>Date.now())return;
  inviteValidationRunning=true;
@@ -44,6 +64,8 @@ async function refreshActiveLinks(sock){
   let removed=0,linksChanged=false;
   for(const item of [...links]){
    if(wa.socket!==sock||wa.state!=="connected")break;
+   // Already-confirmed links stay active; retry only pending/unverified entries.
+   if(activeLinkIds.has(item.id)&&!item.validationPending)continue;
    const wasPending=!!item.validationPending;
    const status=await isActiveInvite(sock,item.url);
    if(status===true){activeLinkIds.add(item.id);item.validationPending=false;}
@@ -52,7 +74,7 @@ async function refreshActiveLinks(sock){
    if(wasPending!==!!item.validationPending)linksChanged=true;
    saveActiveStatus();
    if(status===null&&inviteValidationBlockedUntil>Date.now()){console.warn("Invite validation paused after WhatsApp not-authorized response; stored links were preserved.");break}
-   await new Promise(resolve=>setTimeout(resolve,3000));
+   await new Promise(resolve=>setTimeout(resolve,1000));
   }
   if(linksChanged)saveLinks();
   if(wa.socket===sock)console.log("Invite link verification complete:",activeLinkIds.size,"confirmed active;",removed,"expired/invalid removed;",links.length,"stored");
