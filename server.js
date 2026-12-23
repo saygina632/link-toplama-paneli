@@ -51,17 +51,18 @@ async function refreshActiveLinks(sock){
    // Temporary WhatsApp errors stay pending; never discard a collected invite on an unknown result.
    saveActiveStatus();
    if(wasPending!==!!item.validationPending)saveLinks();
-   await new Promise(resolve=>setTimeout(resolve,1800));
+   await new Promise(resolve=>setTimeout(resolve,3000));
   }
   if(wa.socket===sock)console.log("Invite link verification complete:",activeLinkIds.size,"confirmed active of",links.length,"archived");
  }finally{inviteValidationRunning=false}
 }
-let groupRefreshRunning=false,groupRefreshAgain=false,groupRefreshTimer=null,groupEventTimer=null,inviteRefreshTimer=null,lastGroupRefreshAt=0;
-const GROUP_REFRESH_COOLDOWN_MS=120000,GROUP_EVENT_DEBOUNCE_MS=30000,GROUP_PERIODIC_REFRESH_MS=30*60*1000;
+let groupRefreshRunning=false,groupRefreshAgain=false,groupRefreshTimer=null,groupEventTimer=null,inviteRefreshTimer=null,lastGroupRefreshAt=0,groupRefreshFailures=0,groupRefreshBlockedUntil=0;
+// WhatsApp group metadata endpoints are rate-limited; back off after failures.
+const GROUP_REFRESH_COOLDOWN_MS=10*60*1000,GROUP_EVENT_DEBOUNCE_MS=90*1000,GROUP_PERIODIC_REFRESH_MS=30*60*1000;
 function usableGroupName(value){const name=String(value||"").trim();const key=name.toLocaleLowerCase("tr-TR").replace(/[.!?…]+$/g,"").replace(/\s+/g," ");return name&&!["isimsiz grup","unnamed group","unknown group","grup adı alınamadı","grup bulunamadı","unknown","group","grup"].includes(key)?name:""}
 async function refreshGroupList(sock){
  if(groupRefreshRunning){groupRefreshAgain=true;return false}
- const remaining=GROUP_REFRESH_COOLDOWN_MS-(Date.now()-lastGroupRefreshAt);
+ const remaining=Math.max(GROUP_REFRESH_COOLDOWN_MS-(Date.now()-lastGroupRefreshAt),groupRefreshBlockedUntil-Date.now());
  if(remaining>0)return false;
  groupRefreshRunning=true;
  try{
@@ -84,10 +85,16 @@ async function refreshGroupList(sock){
   }
   wa.groups=rows.map(g=>({...g,name:g.name||"Grup adı alınamadı"})).sort((a,b)=>a.name.localeCompare(b.name,"tr"));
   atomic(GROUPS_FILE,wa.groups);
-  lastGroupRefreshAt=Date.now();
+  lastGroupRefreshAt=Date.now();groupRefreshFailures=0;groupRefreshBlockedUntil=0;
   const missing=rows.filter(g=>!usableGroupName(g.name)).length;
   console.log("Group list refreshed:",rows.length,"groups;",rows.length-missing,"named;",missing,"unnamed");
   return true;
+ }catch(error){
+  groupRefreshFailures=Math.min(groupRefreshFailures+1,6);
+  const backoff=Math.min(30*60*1000,5*60*1000*Math.pow(2,groupRefreshFailures-1));
+  groupRefreshBlockedUntil=Date.now()+backoff;
+  console.warn("Group list refresh rate-limited; backing off",Math.round(backoff/60000),"minutes:",error?.message||String(error));
+  throw error;
  }finally{
   groupRefreshRunning=false;
   if(groupRefreshAgain&&wa.socket===sock&&wa.state==="connected"){
@@ -131,7 +138,7 @@ async function startWhatsApp(){
    if(wa.socket!==sock||wa.state!=="connected")return;
    clearTimeout(groupEventTimer);
    groupEventTimer=setTimeout(()=>{
-    void refreshGroupList(sock).catch(e=>console.warn(eventName+" refresh failed",e?.message||String(e)));
+    void refreshGroupList(sock).catch(e=>console.warn(eventName+" refresh deferred",e?.message||String(e)));
    },GROUP_EVENT_DEBOUNCE_MS);
   };
   sock.ev.on("groups.upsert",()=>queueGroupRefresh("Group upsert"));
