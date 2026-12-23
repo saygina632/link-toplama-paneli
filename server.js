@@ -235,24 +235,26 @@ async function startWhatsApp(){
     scheduleInviteRefresh(sock,10000);
    }
   };
-  // When WhatsApp provides a message anchor for a group, ask the phone for older messages.
-  // Requests are serialized to avoid flooding the linked phone or the WhatsApp connection.
-  const historyRequestedGroups=new Set();
+  // Page backward through group history whenever WhatsApp returns an older-message batch.
+  // Keep requests serialized and cap each group at five pages to avoid flooding the linked phone.
+  const historyPages=new Map(),historyInFlight=new Set(),historyRequestGroups=new Map();
   let historyRequestQueue=Promise.resolve();
   const requestOlderGroupHistory=message=>{
    const jid=message?.key?.remoteJid,rawTs=message?.messageTimestamp;
-   const timestamp=Number(rawTs?.toString?.()??rawTs);
-   if(!jid?.endsWith("@g.us")||!selectedGroups.includes(jid)||!message?.key?.id||!Number.isFinite(timestamp)||timestamp<=0||historyRequestedGroups.has(jid))return;
-   historyRequestedGroups.add(jid);
+   const timestamp=Number(rawTs?.toString?.()??rawTs),pages=historyPages.get(jid)||0;
+   if(!jid?.endsWith("@g.us")||!selectedGroups.includes(jid)||!message?.key?.id||!Number.isFinite(timestamp)||timestamp<=0||pages>=5||historyInFlight.has(jid))return;
+   historyInFlight.add(jid);
    historyRequestQueue=historyRequestQueue.then(async()=>{
-    if(wa.socket!==sock||wa.state!=="connected")return;
+    if(wa.socket!==sock||wa.state!=="connected"){historyInFlight.delete(jid);return}
     await new Promise(resolve=>setTimeout(resolve,3000));
     try{
      if(typeof sock.fetchMessageHistory!=="function")throw new Error("fetchMessageHistory is unavailable");
      const requestId=await sock.fetchMessageHistory(50,message.key,timestamp*1000);
-     console.log("Older group messages requested:",JSON.stringify({group:jid,requestId,count:50,anchorTimestamp:timestamp}));
+     historyPages.set(jid,pages+1);
+     historyRequestGroups.set(requestId,jid);
+     console.log("Older group messages requested:",JSON.stringify({group:jid,requestId,count:50,page:pages+1,anchorTimestamp:timestamp}));
     }catch(error){
-     historyRequestedGroups.delete(jid);
+     historyInFlight.delete(jid);
      console.warn("Older group history request failed:",JSON.stringify({group:jid,message:error?.message||String(error)}));
     }
    });
@@ -268,10 +270,17 @@ async function startWhatsApp(){
    }
    for(const entry of oldestByGroup.values())requestOlderGroupHistory(entry.message);
   };
-  // Initial and on-demand history chunks are harvested, then used as anchors for one older-page request per group.
+  // Initial and on-demand history chunks are harvested; each response can trigger the next older page.
   sock.ev.on("messaging-history.set",({messages,syncType,progress,peerDataRequestSessionId})=>{
    console.log("WhatsApp history chunk received:",JSON.stringify({syncType:syncType??null,progress:progress??null,messages:messages?.length||0,requestId:peerDataRequestSessionId??null}));
-   void collectMessages(messages,"history").then(()=>requestOlderHistoryForBatch(messages));
+   const requestedGroup=peerDataRequestSessionId?historyRequestGroups.get(peerDataRequestSessionId):null;
+   if(requestedGroup){historyRequestGroups.delete(peerDataRequestSessionId);historyInFlight.delete(requestedGroup)}
+   void collectMessages(messages,"history").then(()=>{
+    if(requestedGroup){
+     const older=(messages||[]).filter(m=>m?.key?.remoteJid===requestedGroup).sort((a,b)=>Number(a.messageTimestamp?.toString?.()??a.messageTimestamp)-Number(b.messageTimestamp?.toString?.()??b.messageTimestamp))[0];
+     if(older)requestOlderGroupHistory(older);
+    }else requestOlderHistoryForBatch(messages);
+   });
   });
   sock.ev.on("messaging-history.status",({syncType,status,explicit})=>{console.log("WhatsApp history sync status:",JSON.stringify({syncType:syncType??null,status:status??null,explicit:explicit??null}))});
   sock.ev.on("messages.upsert",({messages,type})=>{
