@@ -120,9 +120,18 @@ function scheduleGroupRefresh(sock,delay){
  clearTimeout(groupRefreshTimer);
  groupRefreshTimer=setTimeout(async()=>{
   if(wa.socket!==sock||wa.state!=="connected")return;
-  try{await refreshGroupList(sock)}catch(e){console.warn("Scheduled group refresh failed",e?.message||String(e))}
-  scheduleGroupRefresh(sock,GROUP_PERIODIC_REFRESH_MS);
- },delay);
+  let refreshed=false;
+  try{refreshed=await refreshGroupList(sock)}catch(e){console.warn("Scheduled group refresh failed",e?.message||String(e))}
+  if(wa.socket!==sock||wa.state!=="connected")return;
+  if(refreshed){
+   scheduleGroupRefresh(sock,GROUP_PERIODIC_REFRESH_MS);
+   return;
+  }
+  // A blocked/cooldown refresh must retry at the actual unblock time,
+  // not fall through to the 30-minute periodic interval.
+  const remaining=Math.max(60000,groupRefreshBlockedUntil-Date.now(),GROUP_REFRESH_COOLDOWN_MS-(Date.now()-lastGroupRefreshAt));
+  scheduleGroupRefresh(sock,remaining);
+ },Math.max(1000,delay));
 }
 async function startWhatsApp(){
  if(wa.starting||wa.socket)return;wa.starting=true;wa.state="connecting";wa.error=null;
