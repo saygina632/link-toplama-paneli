@@ -163,11 +163,23 @@ async function startWhatsApp(){
   // Safety: never reset or delete WhatsApp auth state during startup.
   const {state,saveCreds}=await require("./auth-store").useSqliteAuthState({baileys,fs,path,DATA_DIR,AUTH_DIR,AUTH_DB});wa.saveCreds=saveCreds;
   const browser=baileys.Browsers?.macOS?baileys.Browsers.macOS("Desktop"):["Mac OS","Chrome","10.15.7"];
-  const sock=makeSocket({auth:state,printQRInTerminal:false,browser,syncFullHistory:true,markOnlineOnConnect:false});wa.socket=sock;
+  const sock=makeSocket({auth:state,printQRInTerminal:false,browser,syncFullHistory:true,shouldSyncHistoryMessage:()=>true,markOnlineOnConnect:false});wa.socket=sock;
+  let recentHistoryRequested=false;
+  const requestRecentGroupMessages=async()=>{
+   if(recentHistoryRequested||wa.socket!==sock||wa.state!=="connected")return;
+   recentHistoryRequested=true;
+   try{
+    const requestId=await sock.fetchRecentConversations(300,20);
+    console.log("Recent conversation history requested:",JSON.stringify({requestId,conversationCount:300,messagesPerConversation:20}));
+   }catch(error){
+    recentHistoryRequested=false;
+    console.warn("Recent conversation history request failed:",error?.message||String(error));
+   }
+  };
   sock.ev.on("creds.update",saveCreds);
   sock.ev.on("connection.update",async u=>{
    if(u.qr){try{const QR=await import("qrcode");wa.qr=await (QR.default||QR).toDataURL(u.qr);wa.state="qr"}catch(e){wa.error="QR üretilemedi: "+e.message}}
-   if(u.connection==="open"){wa.state="connected";wa.qr=null;wa.error=null;scheduleGroupRefresh(sock,30000);scheduleInviteRefresh(sock);try{await refreshGroupList(sock);await refreshActiveLinks(sock)}catch(e){wa.error="Grup listesi alınamadı: "+e.message;console.warn("Initial WhatsApp sync failed; scheduled retries remain active:",e.message)}}
+   if(u.connection==="open"){wa.state="connected";wa.qr=null;wa.error=null;scheduleGroupRefresh(sock,30000);scheduleInviteRefresh(sock);try{await refreshGroupList(sock);await refreshActiveLinks(sock);setTimeout(()=>{void requestRecentGroupMessages()},8000)}catch(e){wa.error="Grup listesi alınamadı: "+e.message;console.warn("Initial WhatsApp sync failed; scheduled retries remain active:",e.message)}}
    if(u.connection==="close"){clearTimeout(groupRefreshTimer);clearTimeout(groupEventTimer);clearTimeout(inviteRefreshTimer);wa.socket=null;wa.qr=null;wa.state="disconnected";const code=u.lastDisconnect?.error?.output?.statusCode;if(code===baileys.DisconnectReason?.loggedOut){wa.state="logged_out";wa.error="WhatsApp oturumu kapatılmış. Yeniden QR eşleştirmesi gerekli."}else{clearTimeout(wa.retry);wa.retry=setTimeout(()=>startWhatsApp(),5000)}}
   });
   const queueGroupRefresh=(eventName)=>{
@@ -207,7 +219,8 @@ async function startWhatsApp(){
    }
   };
   // WhatsApp'ın eşleştirme sırasında gönderdiği mevcut sohbet geçmişindeki grup linklerini de arşivle.
-  sock.ev.on("messaging-history.set",({messages})=>{void collectMessages(messages,"history")});
+  sock.ev.on("messaging-history.set",({messages,syncType,progress,peerDataRequestSessionId})=>{console.log("WhatsApp history chunk received:",JSON.stringify({syncType:syncType??null,progress:progress??null,messages:messages?.length||0,requestId:peerDataRequestSessionId??null}));void collectMessages(messages,"history")});
+  sock.ev.on("messaging-history.status",({syncType,status,explicit})=>{console.log("WhatsApp history sync status:",JSON.stringify({syncType:syncType??null,status:status??null,explicit:explicit??null}))});
   sock.ev.on("messages.upsert",({messages,type})=>{
    if(type==="notify"||type==="append")void collectMessages(messages,"live");
   });
