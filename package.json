@@ -11,7 +11,7 @@
     "node": ">=20"
   },
   "dependencies": {
-    "baileys": "7.2.3",
+    "baileys": "npm:@whiskeysockets/baileys@7.3.0",
     "qrcode": "^1.5.4",
     "@aws-sdk/client-s3": "^3.800.0",
     "@aws-sdk/lib-storage": "^3.800.0",
