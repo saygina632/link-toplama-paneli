@@ -179,7 +179,7 @@ async function startWhatsApp(){
   sock.ev.on("creds.update",saveCreds);
   sock.ev.on("connection.update",async u=>{
    if(u.qr){try{const QR=await import("qrcode");wa.qr=await (QR.default||QR).toDataURL(u.qr);wa.state="qr"}catch(e){wa.error="QR üretilemedi: "+e.message}}
-   if(u.connection==="open"){wa.state="connected";wa.qr=null;wa.error=null;scheduleGroupRefresh(sock,30000);scheduleInviteRefresh(sock);try{await refreshGroupList(sock);await refreshActiveLinks(sock);setTimeout(()=>{void requestRecentGroupMessages()},8000)}catch(e){wa.error="Grup listesi alınamadı: "+e.message;console.warn("Initial WhatsApp sync failed; scheduled retries remain active:",e.message)}}
+   if(u.connection==="open"){wa.state="connected";wa.qr=null;wa.error=null;scheduleGroupRefresh(sock,30000);scheduleInviteRefresh(sock);setTimeout(()=>{void requestRecentGroupMessages()},8000);try{await refreshGroupList(sock);await refreshActiveLinks(sock)}catch(e){wa.error="Grup listesi alınamadı: "+e.message;console.warn("Initial WhatsApp sync failed; scheduled retries remain active:",e.message)}}
    if(u.connection==="close"){clearTimeout(groupRefreshTimer);clearTimeout(groupEventTimer);clearTimeout(inviteRefreshTimer);wa.socket=null;wa.qr=null;wa.state="disconnected";const code=u.lastDisconnect?.error?.output?.statusCode;if(code===baileys.DisconnectReason?.loggedOut){wa.state="logged_out";wa.error="WhatsApp oturumu kapatılmış. Yeniden QR eşleştirmesi gerekli."}else{clearTimeout(wa.retry);wa.retry=setTimeout(()=>startWhatsApp(),5000)}}
   });
   const queueGroupRefresh=(eventName)=>{
