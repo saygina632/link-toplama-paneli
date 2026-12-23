@@ -18,7 +18,7 @@ function body(req){return new Promise((resolve,reject)=>{let s="";req.on("data",
 function same(req){if(!req.headers.origin)return true;try{return new URL(req.headers.origin).host===req.headers.host}catch{return false}}
 function cleanUrl(v){const u=new URL(String(v||""));if(!["https:","http:"].includes(u.protocol)||u.username||u.password)throw Error("url");u.hash="";return u.href}
 function auth(req,res){if(valid(req))return false;send(res,401,{error:"Oturum gerekli."});return true}
-function inviteLinks(text){const found=String(text||"").match(/https?:\/\/(?:chat\.whatsapp\.com|whatsapp\.com)\/[^\s<>()"'\]]+/gi)||[];return [...new Set(found.map(x=>x.replace(/[.,!?;]+$/,""))) ]}
+function inviteLinks(text){const source=String(text||"");const re=/https?:\/\/(?:chat\.whatsapp\.com|(?:www\.)?whatsapp\.com)\/([A-Za-z0-9_-]{22})(?:[?#](?:(?!https?:\/\/)[^\s<>()"]*)?)?/gi;const found=[];let match;while((match=re.exec(source))!==null)found.push("https://chat.whatsapp.com/"+match[1]);return [...new Set(found)]}
 function unwrapMessage(message){
  let current=message||{};
  for(let i=0;i<8&&current&&typeof current==="object";i++){
@@ -32,7 +32,7 @@ function messageText(m){
  const c=unwrapMessage(m?.message),parts=[];
  const add=v=>{if(typeof v==="string"&&v.trim())parts.push(v)};
  add(c?.conversation);add(c?.extendedTextMessage?.text);add(c?.imageMessage?.caption);add(c?.videoMessage?.caption);add(c?.documentMessage?.caption);add(c?.documentWithCaptionMessage?.message?.documentMessage?.caption);add(c?.buttonsResponseMessage?.selectedDisplayText);add(c?.listResponseMessage?.title);add(c?.templateButtonReplyMessage?.selectedDisplayText);
- return [...new Set(parts)].join("\\n");
+ return [...new Set(parts)].join("\n");
 }
 function inviteCode(url){try{const u=new URL(url);if(!["chat.whatsapp.com","www.whatsapp.com","whatsapp.com"].includes(u.hostname.toLowerCase()))return "";const parts=u.pathname.split("/").filter(Boolean);if(parts.length!==1)return "";const code=parts[0];return /^[A-Za-z0-9_-]{10,}$/.test(code)?code:""}catch{return ""}}
 function findInviteByCode(url){const code=inviteCode(url);return code?links.find(item=>inviteCode(item.url)===code):undefined}
